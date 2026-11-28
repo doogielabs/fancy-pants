@@ -10,12 +10,16 @@ button even during a grab.
 So a drag is inferred from three corroborating signals:
 
 1. button 1 is logically down,
-2. some frame window moved within the last ``MOVE_LAG_S`` seconds,
-3. the pointer is inside that window's decoration (titlebar included).
+2. a window's **geometry** changed within the last ``MOVE_LAG_S`` seconds,
+3. the topmost window under the pointer **is that window**, was already mapped
+   when the button went down, and is not one we moved ourselves.
 
-That combination is specific enough to ignore programmatic reconfigures (an app
-resizing itself, our own snaps) while catching the real thing within a frame or
-two of movement - which is also when FancyZones shows its overlay.
+"That combination" is what makes it safe. Plenty of things reaching us look like
+a move: browsers and Electron apps reconfigure a handful of 1x1 helper windows in
+bursts, menus and tooltips appear, a torn-off tab is created under the pointer and
+then driven by its own application. Attributing a drag to "the topmost window
+where the pointer happens to be" therefore snaps windows nobody touched - which it
+did, until the mover had to be the window being claimed.
 """
 
 from __future__ import annotations
@@ -96,32 +100,64 @@ class DragWatcher:
         self.span_px = span_px
 
         self.enabled = True
-        self._last_move: tuple[int, float] | None = None   # (frame xid, monotonic)
+        self._last_move: tuple[int, float] | None = None   # (xid, monotonic)
         self._self_moves: dict[int, float] = {}            # frames we moved
+        #: Last geometry seen per window, so a configure that changed nothing is
+        #: not mistaken for a move.
+        self._geom: dict[int, tuple[int, int, int, int]] = {}
+        #: When each window was created or mapped - see ``_begin``.
+        self._born: dict[int, float] = {}
+        #: Last moment the button was seen released. Windows mapped after that
+        #: appeared while the button was held.
+        self._button_up = time.monotonic()
         self.drag: Drag | None = None
         #: Window the detector must never claim as "being dragged" (our overlay).
         self.drag_xid_ignore: int | None = None
 
     # --------------------------------------------------------------- external
-    def note_self_move(self, frame_xid: int) -> None:
-        """Suppress detection for a window we just placed ourselves."""
-        self._self_moves[frame_xid] = time.monotonic() + 0.6
+    def note_self_move(self, frame_xid: int,
+                       client_xid: "int | None" = None) -> None:
+        """Suppress detection for a window we just placed ourselves.
+
+        Both ids, because Muffin configures the frame *and* the client (seen in
+        the raw event stream), and either could otherwise be read as the start of
+        a user drag on the window we have just snapped.
+        """
+        until = time.monotonic() + 0.6
+        self._self_moves[frame_xid] = until
+        if client_xid:
+            self._self_moves[client_xid] = until
 
     def handle_x_event(self, ev) -> None:
         """Feed root events (from :meth:`XWin.next_event`) into the detector."""
         etype = ev.type
+        now = time.monotonic()
         if etype == X.ConfigureNotify:
-            now = time.monotonic()
             xid = xid_of(ev.window)
             expiry = self._self_moves.get(xid)
             if expiry is not None:
                 if expiry > now:
                     return
                 del self._self_moves[xid]
+            geom = (ev.x, ev.y, ev.width, ev.height)
+            # Only a change of position or size counts. A configure also arrives
+            # for a pure restack and for the first map of a window, and on this
+            # desktop a burst of them accompanies *someone else's* activity -
+            # mapping one window reconfigured five unrelated 1x1 helpers nearby.
+            seen = self._geom.get(xid)
+            self._geom[xid] = geom
+            if seen is None or seen == geom:
+                return
             self._last_move = (xid, now)
+        elif etype in (X.MapNotify, X.CreateNotify):
+            # Both the frame and its client are reported; _begin checks either.
+            self._born[xid_of(ev.window)] = now
         elif etype in (X.DestroyNotify, X.UnmapNotify):
             xid = xid_of(ev.window)
             self._self_moves.pop(xid, None)
+            if etype == X.DestroyNotify:
+                self._geom.pop(xid, None)
+                self._born.pop(xid, None)
             if self.drag and xid in (self.drag.xid, self.drag.info.frame):
                 self.cancel()
 
@@ -134,7 +170,12 @@ class DragWatcher:
         button_down = bool(mask & X.Button1Mask)
 
         if self.drag is None:
-            if not button_down or not self._last_move:
+            if not button_down:
+                # Recorded on every idle tick, so "this window appeared while the
+                # button was held" has a reference point a few milliseconds old.
+                self._button_up = time.monotonic()
+                return
+            if not self._last_move:
                 return
             age = time.monotonic() - self._last_move[1]
             if age > MOVE_LAG_S:
@@ -185,10 +226,26 @@ class DragWatcher:
         zones = self.zones_fn(mon) if mon else []
         if not zones:
             return
-        # The window under the pointer is the one being dragged: Muffin raises a
-        # window to the top of the stack as soon as its move starts.
         hit = self.xw.topmost_at(px, py, slop=HIT_SLOP)
         if hit is None or hit.xid == self.drag_xid_ignore:
+            return
+        # The window under the pointer is the one being dragged - but only if it is
+        # also the window that moved. "Topmost here" says where the pointer is, not
+        # who is being held: during someone else's drag (a Firefox tab tearing off,
+        # a menu, a tooltip, a browser reconfiguring its helper windows) something
+        # nearby moves, while the topmost window at the pointer may be one that was
+        # already sitting there. Claiming it snaps an untouched window into a zone.
+        # Muffin configures frame and client alike, so either id counts.
+        if not self._last_move or self._last_move[0] not in (hit.frame, hit.xid):
+            return
+        # A window that came into existence while the button was held is not
+        # something the user grabbed: tearing a tab out creates its window under
+        # the pointer and Firefox goes on moving it with its own drag. Snapping it
+        # here fights that, and the two disagree about where it ends up - the
+        # symptom being a new window dumped over everything else. Let the
+        # application finish; the tab can be zoned from its titlebar afterwards.
+        born = max(self._born.get(hit.frame, 0.0), self._born.get(hit.xid, 0.0))
+        if born > self._button_up:
             return
         self.drag = Drag(
             info=hit,

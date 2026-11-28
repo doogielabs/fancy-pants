@@ -286,7 +286,7 @@ class Engine:
         frame = info.frame
         self._placing = True
         try:
-            self.watcher.note_self_move(frame)
+            self.watcher.note_self_move(frame, xid)
             ok = self.xw.move_resize(xid, target)
         finally:
             self._placing = False
@@ -346,7 +346,7 @@ class Engine:
             (other.title or other.key)[:40], _zone_label(indices),
             (info.key[:40] if info else "?"), dest.as_tuple(),
         )
-        self.watcher.note_self_move(other.frame)
+        self.watcher.note_self_move(other.frame, other.xid)
         self.xw.move_resize(other.xid, dest)
         self.placements[other.xid] = Placement(
             xid=other.xid,
@@ -423,7 +423,7 @@ class Engine:
         place = self.placements.pop(xid)
         if place.restore_rect is None:
             return False
-        self.watcher.note_self_move(frame or xid)
+        self.watcher.note_self_move(frame or xid, xid)
         return self.xw.move_resize(xid, place.restore_rect)
 
     # ---------------------------------------------------------- drag wiring

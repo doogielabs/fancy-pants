@@ -157,16 +157,42 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
 
 ## Detecting a drag the WM owns
 
-While Muffin moves a window it holds an active pointer grab, so button and
-motion events go to the WM, never to us. What still works:
+While Muffin moves a window it holds an active pointer grab, so button and motion
+events go to the WM, never to us. What still works:
 
-* `ConfigureNotify` for **frame** windows, via `SubstructureNotifyMask` on root;
+* `ConfigureNotify` for frame **and** client windows, via
+  `SubstructureNotifyMask` on root - a move arrives as one of each, so either id
+  may be the one that says "this window moved";
+* `MapNotify` / `CreateNotify`, also for both ids;
 * `QueryPointer`, which keeps reporting the held button even during a grab.
 
-A drag is inferred from three signals agreeing: button 1 logically down, a frame
-moved within the last ~200 ms, and the pointer inside that window's decoration
-(titlebar included). Events arrive with `ev.window` as a python-xlib `Window`
+A drag is inferred from three signals agreeing: button 1 logically down, a window's
+**geometry** changed within the last ~200 ms, and the topmost window under the
+pointer *is* that window. Events arrive with `ev.window` as a python-xlib `Window`
 object, not an int.
+
+Measured with `./tools/probe_events.py`, and the reason each rule exists:
+
+* **"A ConfigureNotify arrived" is not "something moved".** Mapping one window on
+  this desktop made five unrelated 1x1 windows at `-99,-99` reconfigure themselves
+  in the same burst - browsers and Electron apps keep such helpers and twitch them
+  constantly. Since the claimed window used to be simply "topmost under the
+  pointer", any of that could snap an untouched window into a zone while the user
+  was holding a mouse button for some other reason. The mover must now be the
+  window being claimed, and a configure whose `x,y,w,h` match the last one seen is
+  not a move at all (a restack either arrives unchanged or does not arrive).
+* **A window created while the button is held was not grabbed by anyone.** Tearing
+  a tab out of Firefox creates the new window under the pointer and then the
+  browser itself moves it, which looks exactly like a user drag of a window that is
+  topmost at the pointer. Snapping it fights the application's own drag and dumps
+  the tab somewhere neither party intended. `MapNotify` time versus the last moment
+  the button was seen released settles it; the new window can be zoned from its
+  titlebar once the browser has finished with it.
+* **Client-side decorations make a tab strip indistinguishable from a titlebar.**
+  With `_NET_FRAME_EXTENTS` of zero the whole visible window is the hit target, so
+  pressing a Firefox tab *does* look like pressing a titlebar. Nothing to fix there
+  without inventing per-app knowledge - which is why the two rules above have to be
+  general instead.
 
 ## Overlays
 

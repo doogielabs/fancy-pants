@@ -107,6 +107,14 @@ Hold **Shift** and start dragging any window: the display lights up with your
 zones, the one under the cursor highlights, and releasing drops the window into
 it. Releasing outside every zone leaves the window where you put it.
 
+**Only a window you are actually moving gets claimed.** A drag must be the window
+whose own geometry changed - not merely the topmost thing under the cursor - and a
+window that appears while the button is held is left alone. That is what stops
+tearing a Firefox tab into its own window from dragging whatever happened to be
+under the pointer, or fighting the browser for control of the new tab window:
+Firefox makes and moves that window itself during its own drag. Zone the torn-off
+tab afterwards by dragging its titlebar, or press `Super+Alt+<n>`.
+
 **Several windows can share one zone.** Dropping onto an occupied zone normally
 just stacks the two: both fill the zone and whichever is focused is on top, which
 is what you want in a small tile you use for two things at once. To *exchange*
@@ -295,6 +303,7 @@ of a wider strip below those windows.
 
 ```bash
 ./tools/test_geometry.py        # spanning rules - pure maths, no display needed
+./tools/test_watcher.py         # which window a drag belongs to - no display
 ./tools/test_drag.py placement  # exact fit in every zone of every display
 ./tools/test_drag.py            # everything, including simulated drags
 ./tools/test_editor.py          # editing model, save round-trip, Settings tab
@@ -302,6 +311,7 @@ of a wider strip below those windows.
 ./tools/check_overlay.py        # does the overlay paint where it should
 python3 -m fancyzones doctor    # environment
 python3 -m fancyzones probe     # live detector output; press q to quit
+./tools/probe_events.py         # what X really sends on move / restack / map
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
@@ -357,10 +367,12 @@ fancyzones/
   app.py         daemon: GLib loop over the X connection
 tools/
   test_drag.py       live end-to-end tests (simulated drags)
+  test_watcher.py    which window a drag is attributed to - no display needed
   test_editor.py     editing model + Settings tab, headless
   test_install.py    installs into a temp HOME and runs the launcher
   check_overlay.py   pixel verification of the overlay
   probe_drag.py      live detector diagnostics
+  probe_events.py    raw X structure events for move / restack / map
 docs/platform-notes.md   everything learned about Muffin's quirks
 ```
 
