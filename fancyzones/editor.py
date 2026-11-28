@@ -56,7 +56,8 @@ CURSOR_FOR_HANDLE = {
 class ZoneCanvas(Gtk.DrawingArea):
     """Editable zone canvas for one display."""
 
-    def __init__(self, monitor: Monitor, base: Layout, on_change=None):
+    def __init__(self, monitor: Monitor, base: Layout, on_change=None,
+                 edge_full: bool = True):
         super().__init__()
         self.monitor = monitor
         self.name = base.name
@@ -65,6 +66,8 @@ class ZoneCanvas(Gtk.DrawingArea):
         self.margin_px = base.margin
         self.workarea_only = base.workarea_only
         self.note = base.note
+        #: Match the daemon's outer frame so the editor shows what you get.
+        self.edge_full = edge_full
 
         self.selected: set[int] = set()
         self.undo_stack: list[list[ZoneFrac]] = []
@@ -91,8 +94,29 @@ class ZoneCanvas(Gtk.DrawingArea):
     # ------------------------------------------------------------- coordinate
     @property
     def reference(self) -> Rect:
-        """Rect the zone fractions are relative to."""
-        return self.monitor.work if self.workarea_only else self.monitor.geom
+        """Rect the zone fractions are relative to.
+
+        Deliberately the same area the engine lays zones into - the work area (or
+        the whole display) shrunk by the margin and by whatever the edge-gap
+        setting takes off the outer frame. Anything else and what you draw here
+        would not be what you get on screen.
+        """
+        base = self.monitor.work if self.workarea_only else self.monitor.geom
+        inset = self.margin_px + ((self.gap_px + 1) // 2 if self.edge_full else 0)
+        return base.inflate(-inset) if inset > 0 else base
+
+    def paint_rect(self, z: ZoneFrac) -> Rect:
+        """Where a zone is *drawn*: its cell minus half the gap on each side.
+
+        The hit area stays the full cell, so grabbing a zone near its edge is
+        forgiving; only the painting shows the seam.
+        """
+        r = self.to_screen(z)
+        inset = round(self.gap_px * self._scale / 2.0)
+        if inset < 1:
+            return r
+        return Rect(r.x + inset, r.y + inset,
+                    max(2, r.w - 2 * inset), max(2, r.h - 2 * inset))
 
     def _fit(self) -> None:
         alloc = self.get_allocation()
@@ -172,7 +196,7 @@ class ZoneCanvas(Gtk.DrawingArea):
         cr.stroke()
 
         for i, z in enumerate(self.zones):
-            r = self.to_screen(z)
+            r = self.paint_rect(z)
             sel = i in self.selected
             cr.set_source_rgba(ACCENT[0], ACCENT[1], ACCENT[2], 0.32 if sel else 0.15)
             cr.rectangle(r.x, r.y, r.w, r.h)
@@ -197,7 +221,7 @@ class ZoneCanvas(Gtk.DrawingArea):
 
         if self._preview:
             fx, fy, fw, fh = self._preview
-            r = self.to_screen(ZoneFrac(fx, fy, fw, fh))
+            r = self.paint_rect(ZoneFrac(fx, fy, fw, fh))
             cr.set_source_rgba(ACCENT[0], ACCENT[1], ACCENT[2], 0.25)
             cr.rectangle(r.x, r.y, r.w, r.h)
             cr.fill()
@@ -496,7 +520,8 @@ class EditorWindow(Gtk.Window):
 
         self.canvases: dict[str, ZoneCanvas] = {}
         for m in self.monitors:
-            canvas = ZoneCanvas(m, self._base_layout(m), on_change=self._refresh_status)
+            canvas = ZoneCanvas(m, self._base_layout(m), on_change=self._refresh_status,
+                                edge_full=self.cfg.settings.edge_gap == "full")
             scrolled = Gtk.ScrolledWindow()
             scrolled.add(canvas)
             self.notebook.append_page(scrolled, Gtk.Label(label=m.name))

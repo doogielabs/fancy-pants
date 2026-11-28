@@ -163,6 +163,31 @@ def main() -> int:
     r.check("screen <-> fraction mapping round-trips", worst < 0.01,
             f"worst error {worst:.4f}")
 
+    # --- what the editor draws must be what the daemon places ---------------
+    from fancyzones.engine import Engine
+
+    canvas.apply_grid(3, 2)
+    canvas.gap_px = 8
+    canvas.margin_px = 0
+    win.save()
+    pump(6)                       # let the canvas draw so _scale is real
+    eng = Engine(cfg, None, None)
+    engine_zones = eng.zones_px(canvas.monitor, canvas.build_layout())
+    ox, oy = canvas._origin()
+    g = canvas.monitor.geom
+    scale = canvas._scale
+    worst = 0.0
+    for z, ez in zip(canvas.zones, engine_zones):
+        s = canvas.to_screen(z)
+        # Compare in the editor's own screen space: mapping back to display
+        # pixels would divide by a ~0.16 scale and turn sub-pixel rounding into
+        # a several-pixel "difference" that means nothing.
+        expect = (ox + (ez.x - 4 - g.x) * scale, oy + (ez.y - 4 - g.y) * scale,
+                  (ez.w + 8) * scale, (ez.h + 8) * scale)
+        worst = max(worst, *(abs(a - b) for a, b in zip(s.as_tuple(), expect)))
+    r.check("editor cells match the zones the daemon will use", worst <= 1.5,
+            f"worst difference {worst:.2f}px over {len(canvas.zones)} zones")
+
     win.destroy()
     total = r.ok + len(r.bad)
     print(f"\n{r.ok}/{total} passed")
