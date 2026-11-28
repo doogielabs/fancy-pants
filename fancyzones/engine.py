@@ -11,6 +11,7 @@ The engine is the only place that mutates windows. It owns:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from .config import Config, Layout
@@ -20,6 +21,20 @@ from .geometry import Rect, bounding_box
 from .overlay import OverlaySet
 from .watcher import Drag, DragWatcher
 from .xwin import WindowInfo, XWin
+
+log = logging.getLogger("fancy-zones")
+
+
+def _zone_label(indices: tuple[int, ...]) -> str:
+    """``'zone 4'`` or ``'zones 4+5'``, for logs and messages."""
+    if len(indices) == 1:
+        return f"zone {indices[0] + 1}"
+    return "zones " + "+".join(str(i + 1) for i in sorted(indices))
+
+
+def rect_error(got: Rect, want: Rect) -> tuple[int, int, int, int]:
+    """Signed difference between where a window is and where it belongs."""
+    return (got.x - want.x, got.y - want.y, got.w - want.w, got.h - want.h)
 
 
 @dataclass
@@ -176,8 +191,25 @@ class Engine:
             ok = self.xw.move_resize(xid, target)
         finally:
             self._placing = False
-        if not ok:
+
+        # Always record what actually happened. "It returned True" is not the
+        # same as "it is in the zone", and when a drop lands slightly wrong this
+        # line is the only evidence of who moved it last.
+        got = self.xw.visible_rect(xid)
+        if not ok or got is None:
+            log.warning(
+                "snap refused: %s -> %s %s (want %s, got %s)",
+                info.key, monitor.name, _zone_label(indices),
+                target.as_tuple(), got and got.as_tuple(),
+            )
             return False
+        err = rect_error(got, target)
+        log.info(
+            "snapped %s -> %s %s: want %s got %s, off by %dpx (dx=%+d dy=%+d), via %s",
+            info.key[:48], monitor.name, _zone_label(indices),
+            target.as_tuple(), got.as_tuple(), max(abs(v) for v in err),
+            err[0], err[1], self.xw.last_method(xid) or "?",
+        )
         if remember:
             prev = self.placements.get(xid)
             self.placements[xid] = Placement(
@@ -295,7 +327,7 @@ class Engine:
         if self.watcher.drag is not None:
             return False          # a new drag started; leave the WM alone
         self.snap_zones(xid, monitor, indices, zones=zones)
-        for delay in (180, 420):
+        for delay in (180, 420, 900):
             GLib.timeout_add(
                 delay, lambda: self._reassert(xid, monitor, indices, zones)
             )
@@ -314,13 +346,19 @@ class Engine:
         if info is None:
             return False
         want = bounding_box([zones[i] for i in want_indices if 0 <= i < len(zones)])
+        if self.xw.in_zone(xid, want):
+            return False
         got = info.visible
-        # A few pixels off reads to the user as "it missed", so insist on a
-        # close fit rather than only correcting a gross displacement.
-        if max(abs(got.x - want.x), abs(got.y - want.y),
-               abs(got.w - want.w), abs(got.h - want.h)) > 3:
-            self.snap_zones(xid, monitor, want_indices, zones=zones, info=info,
-                            swap=False)
+        err = rect_error(got, want)
+        # A few pixels off reads to the user as "it missed", so insist on a close
+        # fit rather than only correcting a gross displacement. Size is allowed
+        # one resize increment (a terminal cannot be any size it likes).
+        log.info(
+            "drifted out of %s after the drop (got %s, want %s, dy=%+d) - re-placing",
+            _zone_label(want_indices), got.as_tuple(), want.as_tuple(), err[1],
+        )
+        self.snap_zones(xid, monitor, want_indices, zones=zones, info=info,
+                        swap=False)
         return False
 
     # ------------------------------------------------------- keyboard actions

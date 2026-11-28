@@ -44,6 +44,14 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   accepted request as done: measure the resulting *visible* rect and re-request
   shifted by the observed error (`XWin._settle`). That is what removed the
   "occasionally slightly off" behaviour, and it converges in one correction.
+* **Verify position strictly and size permissively.** Applications that lay out
+  on a grid - a terminal on its character cell, advertising `PResizeInc` 8x17 -
+  resize *themselves* to a cell multiple after the WM places them, so the exact
+  size asked for is unreachable. If the check demands it, every snap "fails", the
+  retry sends its alternative interpretation of the coordinates, and the window
+  ends up wherever the last of those landed: a titlebar too high. Compare size
+  with `XWin.size_tolerance()` (one increment) and only compensate size when the
+  window has no increments at all.
 * After a drag release, Muffin applies its own trailing configure. Snapping
   immediately gets clobbered, so the engine waits ~70 ms, snaps, then re-asserts
   once at ~180 ms (`Engine._apply_drop` / `_reassert`).

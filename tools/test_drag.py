@@ -101,7 +101,14 @@ class Harness:
         self._made: list[int] = []
 
     # -- throwaway windows -------------------------------------------------
-    def make_window(self, rect: Rect, title: str) -> int:
+    def make_window(self, rect: Rect, title: str,
+                    inc: tuple[int, int] = (0, 0)) -> int:
+        """Create a throwaway managed window.
+
+        ``inc`` sets ICCCM resize increments, i.e. makes the window only sizeable
+        in steps of that many pixels - what a terminal does with its character
+        cell. Placement has to cope with that, so the tests need one too.
+        """
         w = self.xw.root.create_window(
             x=rect.x, y=rect.y, width=rect.w, height=rect.h, border_width=0,
             depth=self.xw.screen.root_depth,
@@ -110,7 +117,11 @@ class Harness:
         )
         w.set_wm_name(title)
         w.set_wm_class("fztest", "Fztest")
-        hints = [1 | 4, rect.x, rect.y, rect.w, rect.h] + [0] * 7
+        flags = 1 | 4                      # USPosition | USSize
+        if inc != (0, 0):
+            flags |= 16                    # PResizeInc
+        hints = [flags, rect.x, rect.y, rect.w, rect.h,
+                 0, 0, 0, 0, inc[0], inc[1]] + [0] * 8
         w.change_property(
             self.xw.d.intern_atom("WM_NORMAL_HINTS"),
             self.xw.d.intern_atom("WM_SIZE_HINTS"), 32, hints,
@@ -536,6 +547,44 @@ def test_placement(h: Harness, r: Results) -> None:
                 f"worst {worst}px" if not misses else "; ".join(misses))
         worst_overall = max(worst_overall, worst)
         h.destroy_windows()
+
+    # What actually broke in real use: an application (a terminal, sizing to its
+    # character cell) resizes itself *after* we place it. That must not be taken
+    # for a failed placement - the old code retried, and the retry's second
+    # interpretation left the window a titlebar too high.
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    inc_win = h.make_window(
+        Rect(mon.work.x + 200, mon.work.y + 200, 900, 600), "fz-increment",
+        inc=(8, 17),
+    )
+    got_inc = h.xw.size_increments(inc_win)
+    r.check("resize increments are read from WM_NORMAL_HINTS", got_inc == (8, 17),
+            f"inc={got_inc}")
+
+    want = zones[1]
+    h.engine.snap(inc_win, mon, 1)
+    r.check("window starts in its zone", h.xw.in_zone(inc_win, want),
+            f"got={h.xw.visible_rect(inc_win).as_tuple()}")
+
+    # The app re-sizes itself to a cell multiple: same place, size off by ~one row.
+    cur = h.xw.rect_in_root(inc_win)
+    h.xw.win(inc_win).configure(width=cur.w - 2, height=cur.h - 17)
+    h.xw.d.flush()
+    time.sleep(0.15)
+    r.check("a self-resize is not mistaken for a missed zone",
+            h.xw.in_zone(inc_win, want),
+            f"visible={h.xw.visible_rect(inc_win).as_tuple()} want={want.as_tuple()}")
+
+    # The WM's bad trailing configure: 32 px up, which must be caught.
+    cur = h.xw.rect_in_root(inc_win)
+    h.xw.win(inc_win).configure(y=cur.y - 32)
+    h.xw.d.flush()
+    time.sleep(0.15)
+    r.check("a titlebar-sized displacement IS detected",
+            not h.xw.in_zone(inc_win, want),
+            f"visible={h.xw.visible_rect(inc_win).as_tuple()}")
+    h.destroy_windows()
 
     # Spanning: the window must fill the bounding box of a neighbouring pair.
     mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])

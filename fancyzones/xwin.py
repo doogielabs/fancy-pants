@@ -45,6 +45,8 @@ _SKIP_TYPES = {
 # _NET_MOVERESIZE_WINDOW flag bits (EWMH 1.4).
 _MW_X, _MW_Y, _MW_W, _MW_H = 1 << 8, 1 << 9, 1 << 10, 1 << 11
 _GRAVITY_NORTH_WEST = X.NorthWestGravity  # 1
+#: WM_NORMAL_HINTS flag: the width/height increment fields are meaningful.
+_P_RESIZE_INC = 1 << 4
 
 
 @dataclass
@@ -140,6 +142,36 @@ class XWin:
         """Drop cached knowledge about a window that went away."""
         self._frame_cache.pop(xid, None)
         self._move_method.pop(xid, None)
+
+    def last_method(self, xid: int) -> str | None:
+        """Which placement route worked for this window last ("ewmh"/"configure")."""
+        return self._move_method.get(xid)
+
+    # ----------------------------------------------------------- size hints
+    def size_increments(self, xid: int) -> tuple[int, int]:
+        """The resize granularity a window insists on.
+
+        Terminals advertise one character cell (typically 8x17 px) and refuse any
+        other size, which matters enormously when verifying a placement: an
+        exact-fit check is not strictness there, it is a test that can never
+        pass, so every snap looks like a failure.
+        """
+        p = self.win(xid).get_full_property(
+            Xatom.WM_NORMAL_HINTS, Xatom.WM_SIZE_HINTS
+        )
+        if p is None:
+            return (0, 0)
+        v = list(p.value)
+        # ICCCM WM_NORMAL_HINTS: flags, x, y, w, h, min_w, min_h, max_w, max_h,
+        # width_inc, height_inc, ... - and PResizeInc (16) says those two are set.
+        if len(v) < 11 or not int(v[0]) & _P_RESIZE_INC:
+            return (0, 0)
+        return (max(0, int(v[9])), max(0, int(v[10])))
+
+    def size_tolerance(self, xid: int) -> int:
+        """How far a window's size may legitimately miss its zone."""
+        inc_w, inc_h = self.size_increments(xid)
+        return max(self.SETTLE_TOL, inc_w, inc_h)
 
     # ------------------------------------------------------------------ util
     def win(self, xid: int):
@@ -406,20 +438,35 @@ class XWin:
     def move_resize(self, xid: int, target: Rect, timeout: float = 0.25) -> bool:
         """Place a window so its **visible** bounds (titlebar included) fill ``target``.
 
-        Two stages: :meth:`_move_attempt` gets it there by whichever route the
-        window responds to, then :meth:`_settle` measures the result and corrects
-        the residual. That second stage is what makes placement exact - a WM's
-        idea of the frame rarely agrees pixel-for-pixel with the decoration it
-        reports, so even a request it accepted can leave the window a few pixels
-        low or wide.
+        Two stages: :meth:`_move_attempt` gets there by whichever route the window
+        responds to, then :meth:`_settle` measures the result and corrects the
+        residual. Both judge position strictly and size permissively, because a
+        window may be physically unable to match a zone exactly - a terminal is
+        sized in character cells. Insisting otherwise made every such snap report
+        failure, which left the window wherever the last of several contradictory
+        requests happened to drop it: occasionally a titlebar's height off.
         """
-        if not self._move_attempt(xid, target, timeout):
-            return False
+        self._move_attempt(xid, target, timeout)
         self._settle(xid, target)
-        return True
+        return self.in_zone(xid, target)
+
+    def in_zone(self, xid: int, target: Rect) -> bool:
+        """Is the window's visible rect where ``target`` asked for it to be?"""
+        got = self.visible_rect(xid)
+        if got is None:
+            return False
+        tol_size = self.size_tolerance(xid)
+        return (
+            abs(got.x - target.x) <= self.SETTLE_TOL
+            and abs(got.y - target.y) <= self.SETTLE_TOL
+            and abs(got.w - target.w) <= tol_size
+            and abs(got.h - target.h) <= tol_size
+        )
 
     def _settle(self, xid: int, target: Rect, tries: int = 2) -> None:
         """Correct the leftover error of a placement that "succeeded"."""
+        tol_size = self.size_tolerance(xid)
+        inc_w, inc_h = self.size_increments(xid)
         best: int | None = None
         for _ in range(tries):
             got = self.visible_rect(xid)
@@ -427,19 +474,21 @@ class XWin:
                 return
             dx, dy = got.x - target.x, got.y - target.y
             dw, dh = got.w - target.w, got.h - target.h
-            err = max(abs(dx), abs(dy), abs(dw), abs(dh))
+            err = max(abs(dx), abs(dy), min(abs(dw), tol_size), min(abs(dh), tol_size))
             if err <= self.SETTLE_TOL:
                 return
             if best is not None and err >= best:
                 return          # not converging; leave it rather than oscillate
             best = err
             # Re-request the target shifted by the observed error, so whatever
-            # systematic offset this WM applies cancels itself out.
-            self._configure_frame(
-                xid,
-                Rect(target.x - dx, target.y - dy,
-                     max(60, target.w - dw), max(60, target.h - dh)),
-            )
+            # systematic offset this WM applies cancels itself out. Size is only
+            # compensated when the window is free to take any size; otherwise we
+            # would walk it one character cell at a time without ever converging.
+            if inc_w or inc_h:
+                w, h = target.w, target.h
+            else:
+                w, h = max(60, target.w - dw), max(60, target.h - dh)
+            self._configure_frame(xid, Rect(target.x - dx, target.y - dy, w, h))
             time.sleep(0.03)
 
     def _move_attempt(self, xid: int, target: Rect, timeout: float = 0.25) -> bool:
@@ -500,12 +549,17 @@ class XWin:
         timeout: float = 0.3,
         tol: int = 4,
         space: str = "client",
+        tol_size: int | None = None,
     ) -> bool:
         """Wait until the window's rectangle matches ``want``.
 
         ``space`` selects which rectangle to compare: the raw client area or the
-        visible (decoration-inclusive) bounds.
+        visible (decoration-inclusive) bounds. Position and size are judged
+        separately - see :meth:`size_tolerance` for why a window may never reach
+        the requested size exactly.
         """
+        if tol_size is None:
+            tol_size = self.size_tolerance(xid)
         read = self.visible_rect if space == "visible" else self.rect_in_root
         deadline = time.monotonic() + timeout
         while True:
@@ -513,8 +567,8 @@ class XWin:
             if got is not None and (
                 abs(got.x - want.x) <= tol
                 and abs(got.y - want.y) <= tol
-                and abs(got.w - want.w) <= tol
-                and abs(got.h - want.h) <= tol
+                and abs(got.w - want.w) <= tol_size
+                and abs(got.h - want.h) <= tol_size
             ):
                 return True
             if time.monotonic() >= deadline:
