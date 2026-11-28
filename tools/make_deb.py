@@ -206,8 +206,11 @@ def stage_tree(root: Path) -> list[Path]:
         put(f"usr/lib/python3/dist-packages/{rel}", path)
 
     for icon in sorted((ROOT / "icons" / "hicolor").rglob("*.png")):
+        # rel already begins with "hicolor/", so the prefix stops at share/icons.
+        # Prefixing "hicolor" again builds a tree no icon theme will ever look in -
+        # the app runs, and every menu shows a generic placeholder.
         rel = icon.relative_to(ROOT / "icons")
-        put(f"usr/share/icons/hicolor/{rel}", icon)
+        put(f"usr/share/icons/{rel}", icon)
 
     put_text("usr/share/applications/fancy-pants.desktop", desktop_entry())
     put_text("etc/xdg/autostart/fancy-pants.desktop", autostart_entry())
@@ -309,18 +312,34 @@ def verify(deb: Path) -> int:
     ok("maintainer scripts are executable in the archive",
        "postinst" in info and "postrm" in info)
 
-    need = ["./usr/bin/fancy-pants",
-            "./usr/share/applications/fancy-pants.desktop",
-            "./etc/xdg/autostart/fancy-pants.desktop",
-            "./usr/share/doc/fancy-pants/copyright",
-            "./usr/share/doc/fancy-pants/changelog.Debian.gz",
-            "./usr/lib/python3/dist-packages/fancypants/cli.py",
-            "./usr/lib/python3/dist-packages/fancypants/installer.py"]
-    for path in need:
-        ok(f"contains {path}", path in contents)
-    icons = [line for line in contents.splitlines()
-             if "/icons/hicolor/" in line and line.endswith(".png")]
-    ok("all nine icon sizes are packaged", len(icons) == 9, f"{len(icons)} found")
+    # Parse the listing into real paths instead of substring-testing it. A check that
+    # asks "does the output contain /icons/hicolor/?" is satisfied by
+    # /usr/share/icons/hicolor/hicolor/16x16/..., which is exactly how a doubled
+    # staging prefix once shipped a package whose icons no theme could see.
+    listed = {ln.split()[-1].removeprefix("./") for ln in contents.splitlines()
+              if not ln.startswith("d")}
+    sources = sorted(p.relative_to(ROOT).as_posix()
+                     for p in (ROOT / "fancypants").rglob("*.py"))
+    icons_want = sorted((ROOT / "icons" / "hicolor").rglob("*.png"))
+
+    need = ["usr/bin/fancy-pants",
+            "usr/share/applications/fancy-pants.desktop",
+            "etc/xdg/autostart/fancy-pants.desktop",
+            "usr/share/doc/fancy-pants/copyright",
+            "usr/share/doc/fancy-pants/changelog.Debian.gz"]
+    need += [f"usr/lib/python3/dist-packages/{s}" for s in sources]
+    need += [f"usr/share/icons/{p.relative_to(ROOT / 'icons')}" for p in icons_want]
+    missing = [p for p in need if p not in listed]
+    ok("every expected file is in the archive at its exact path", not missing,
+         f"{len(need)} files" if not missing else f"missing {missing[:4]}")
+
+    # Where a package may put files, and nothing else: catches a staging path that
+    # drifted by one directory, which installs cleanly and does nothing.
+    allowed = ("usr/bin/", "usr/lib/python3/dist-packages/fancypants/",
+               "usr/share/applications/", "usr/share/icons/hicolor/",
+               "usr/share/doc/fancy-pants/", "etc/xdg/autostart/")
+    stray = sorted(p for p in listed if not p.startswith(allowed))
+    ok("nothing lands outside the intended prefixes", not stray, f"stray {stray[:3]}")
     ok("no __pycache__ smuggled in", "__pycache__" not in contents)
 
     # Unpack and actually run it the way dpkg would: system module path, no checkout.
@@ -334,6 +353,17 @@ def verify(deb: Path) -> int:
         ok("the packaged launcher runs from an unpacked tree",
            proc.returncode == 0 and __version__ in (proc.stdout + proc.stderr),
            (proc.stdout + proc.stderr).strip()[:70])
+
+        # An entry in a listing is not a file on disk. dpkg installs to these exact
+        # paths, and the icon theme looks them up by <size>/apps/<name>.png - one
+        # directory too deep and every menu silently shows a placeholder.
+        on_disk = [p for p in icons_want
+                   if (root / "usr/share/icons" / p.relative_to(ROOT / "icons")
+                       ).is_file()]
+        ok("all nine icons exist at their real paths once unpacked",
+           len(on_disk) == len(icons_want), f"{len(on_disk)}/{len(icons_want)}")
+        ok("and no icon is nested under a doubled hicolor/",
+           not list((root / "usr/share/icons").glob("hicolor/hicolor")))
 
         desk = root / "usr/share/applications/fancy-pants.desktop"
         auto = root / "etc/xdg/autostart/fancy-pants.desktop"
