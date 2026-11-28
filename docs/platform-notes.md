@@ -181,18 +181,34 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   was holding a mouse button for some other reason. The mover must now be the
   window being claimed, and a configure whose `x,y,w,h` match the last one seen is
   not a move at all (a restack either arrives unchanged or does not arrive).
-* **A window created while the button is held was not grabbed by anyone.** Tearing
-  a tab out of Firefox creates the new window under the pointer and then the
-  browser itself moves it, which looks exactly like a user drag of a window that is
-  topmost at the pointer. Snapping it fights the application's own drag and dumps
-  the tab somewhere neither party intended. `MapNotify` time versus the last moment
-  the button was seen released settles it; the new window can be zoned from its
-  titlebar once the browser has finished with it.
-* **Client-side decorations make a tab strip indistinguishable from a titlebar.**
-  With `_NET_FRAME_EXTENTS` of zero the whole visible window is the hit target, so
-  pressing a Firefox tab *does* look like pressing a titlebar. Nothing to fix there
-  without inventing per-app knowledge - which is why the two rules above have to be
-  general instead.
+* **A window created while the button is held was not grabbed by anyone.** Some
+  applications (Chromium and Electron especially) make a window under the pointer
+  mid-drag and then move it themselves, which looks exactly like a user drag of a
+  window that is topmost at the pointer. Snapping it fights the application for its
+  position. `MapNotify` time versus the last moment the button was seen released
+  settles it.
+* **A tab tear-off moves nothing we can grab.** Traced with
+  `./tools/trace_drag.py` over five Shift-drag tear-offs in Firefox: during every
+  press the only motion came from one *unmanaged* window that starts at 100x100,
+  becomes a 24x24 badge, grows to 170x108 and follows the cursor - the tab's drag
+  image. No managed window moved, and the new tab window was mapped about **20 ms
+  after** the button was released. That is what the old detector tripped on: "some
+  window was configured" plus "topmost under the pointer" armed a drag on the
+  browser that was merely sitting there, and it snapped at the release.
+* **A press that moved nothing can still have been aimed at a zone.** So the end of
+  such a press arms a tear-off - trigger held, pointer travelled, long enough to be
+  a gesture, released over a zone - and the window that then appears under the
+  release point is placed in that zone, after `TEAROFF_SETTLE_S` for the
+  application to finish placing it. The candidate must have appeared *after* the
+  release; windows with no recorded birth time (mapped before the daemon started)
+  can never qualify, so an untouched window is not blamed when nothing arrives.
+  Firefox's own placement is left alone when Shift was not held.
+* **A tab strip is inside the frame rect either way.** Firefox reports
+  `_NET_FRAME_EXTENTS` of `(0, 0, 32, 0)` - a real Muffin titlebar - and the tab
+  strip sits just below it, inside the client area. Hit-testing a drag uses the
+  frame rect, which covers the whole window, so pressing a tab is indistinguishable
+  from pressing a titlebar. Nothing to fix there without inventing per-app
+  knowledge - which is why the rules above have to be general instead.
 
 ## Overlays
 

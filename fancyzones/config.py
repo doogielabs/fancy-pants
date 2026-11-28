@@ -139,6 +139,10 @@ class Settings:
     edge_gap: str = "full"
     #: Cycle through the windows stacked in one zone (``Super+Alt+]``).
     zone_cycle: bool = True
+    #: Tear a browser tab out and let go over a zone: the window the browser makes
+    #: when the button comes up lands in that zone. The gesture moves no window we
+    #: can grab, so this is judged from where it ended - see ``watcher.TearOff``.
+    snap_torn_off_tabs: bool = True
     #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
     excluded_classes: list[str] = field(
         default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
@@ -187,6 +191,7 @@ class Settings:
             "fill_cell_sized": self.fill_cell_sized,
             "edge_gap": self.edge_gap,
             "zone_cycle": self.zone_cycle,
+            "snap_torn_off_tabs": self.snap_torn_off_tabs,
             "excluded_classes": self.excluded_classes,
             "colors": self.colors,
             "hotkeys": self.hotkeys,
@@ -226,6 +231,7 @@ class Settings:
             s.swap_on_drop = "modifier"
         if s.swap_modifier not in ("shift", "ctrl", "alt", "super"):
             s.swap_modifier = "ctrl"
+        s.snap_torn_off_tabs = bool(s.snap_torn_off_tabs)
         return s
 
     @classmethod

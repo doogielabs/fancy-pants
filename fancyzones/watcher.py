@@ -20,10 +20,19 @@ bursts, menus and tooltips appear, a torn-off tab is created under the pointer a
 then driven by its own application. Attributing a drag to "the topmost window
 where the pointer happens to be" therefore snaps windows nobody touched - which it
 did, until the mover had to be the window being claimed.
+
+The other half of the gesture is the **tear-off**: grab a browser tab, drag it out,
+let go. No managed window moved while the button was held, so the rules above
+correctly claim nothing - but the user was still pointing at a zone the whole time.
+So a press that held the trigger, lasted long enough to be a drag, moved no managed
+window and ended over a zone *arms* a tear-off; if a window then appears under the
+point where the button was released, that window is placed in the zone pointed at.
+See :class:`TearOff`.
 """
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -34,15 +43,46 @@ from .display import Monitor, monitor_at
 from .geometry import Rect, rect_containing, span_group
 from .xwin import WindowInfo, XWin, modifier_mask_for
 
+log = logging.getLogger(__name__)
+
 #: How stale a frame-move event may be and still count as "user is dragging".
 MOVE_LAG_S = 0.20
 #: Extra pixels around the decoration when hit-testing the pointer.
 HIT_SLOP = 24
+#: A press shorter than this is a click, not a drag: no tear-off is claimed from it.
+TEAROFF_MIN_HOLD_S = 0.15
+#: How long after a release a window may appear and still be the torn-off one.
+#: Measured on Firefox tearing a tab out: the new window maps ~20 ms after the
+#: button is released, so half a second is generous without lingering.
+TEAROFF_WINDOW_S = 0.6
+#: Let the application finish placing the new window before moving it.
+TEAROFF_SETTLE_S = 0.15
+#: How far the pointer must travel during a press for it to be a drag gesture
+#: rather than a hold: a tear-off always moves, resting the cursor on the desktop
+#: with Shift down should not arm anything.
+TEAROFF_MIN_TRAVEL_PX = 12
 
 
 def xid_of(value) -> int:
     """Window ids arrive as ints or as python-xlib Window objects."""
     return int(getattr(value, "id", value))
+
+
+def target_at(zones: list[Rect], px: int, py: int, allow_spanning: bool = True,
+              span_px: int = 26) -> tuple[int, ...]:
+    """Which zones a release at this point fills: one, or several when spanning.
+
+    One rule for every kind of drop - a window drag and a tear-off alike - so the
+    same pixel can never mean two different things depending on how it got here.
+    Mirrors :attr:`Drag.target_zones`, which reads the same two signals computed
+    per tick for the overlay.
+    """
+    if allow_spanning:
+        group = span_group(zones, px, py, span_px)
+        if group:
+            return group
+    i = rect_containing(zones, px, py)
+    return () if i is None else (i,)
 
 
 @dataclass
@@ -73,6 +113,49 @@ class Drag:
         return (self.highlight,) if self.highlight is not None else ()
 
 
+@dataclass
+class TearOff:
+    """A window an application made at the end of a press - a torn-off tab.
+
+    Reported instead of a drag when the gesture moved nothing we could grab: the
+    button was held with the trigger down over a zone, no managed window moved,
+    and then a window appeared under the point where the button was released. The
+    application has finished placing it by then (Firefox maps the tab window about
+    20 ms after release), so moving it now does not fight anything.
+
+    ``monitor``/``zones``/``indices`` are what the pointer was over at release,
+    which is the zone the user meant even though their cursor never held a window
+    there.
+    """
+
+    xid: int
+    info: WindowInfo
+    monitor: Monitor
+    zones: list[Rect]
+    indices: tuple[int, ...]
+    pointer: tuple[int, int]
+
+
+@dataclass
+class _Press:
+    """One button-1 press, as far as the watcher can see it."""
+
+    at: float
+    point: tuple[int, int]
+    trigger: bool
+
+
+@dataclass
+class _ArmedTearOff:
+    """A release that looks like the end of a tear-off, waiting for its window."""
+
+    released_at: float
+    point: tuple[int, int]
+    monitor: Monitor
+    zones: list[Rect]
+    indices: tuple[int, ...]
+
+
 class DragWatcher:
     """Polls pointer + configure traffic and reports drag lifecycle events."""
 
@@ -87,6 +170,8 @@ class DragWatcher:
         on_end: Callable[[Drag, int | None], None] | None = None,
         allow_spanning: bool = True,
         span_px: int = 26,
+        on_tearoff: Callable[[TearOff], None] | None = None,
+        tearoff: bool = True,
     ):
         self.xw = xw
         self.monitors_fn = monitors_fn
@@ -95,6 +180,10 @@ class DragWatcher:
         self.on_start = on_start
         self.on_update = on_update
         self.on_end = on_end
+        #: A press that moved nothing and ended over a zone, followed by a new
+        #: window at that point: place it there (see :class:`TearOff`).
+        self.on_tearoff = on_tearoff
+        self.tearoff = tearoff
         #: Drop on the line between two neighbours to claim both.
         self.allow_spanning = allow_spanning
         self.span_px = span_px
@@ -111,6 +200,10 @@ class DragWatcher:
         #: appeared while the button was held.
         self._button_up = time.monotonic()
         self.drag: Drag | None = None
+        #: The press in progress while no drag has started, and the tear-off its
+        #: release armed. See :meth:`_release_press` and :meth:`_check_tearoff`.
+        self._press: _Press | None = None
+        self._armed: _ArmedTearOff | None = None
         #: Window the detector must never claim as "being dragged" (our overlay).
         self.drag_xid_ignore: int | None = None
 
@@ -173,8 +266,22 @@ class DragWatcher:
             if not button_down:
                 # Recorded on every idle tick, so "this window appeared while the
                 # button was held" has a reference point a few milliseconds old.
-                self._button_up = time.monotonic()
+                now = time.monotonic()
+                if self._press is not None:
+                    self._release_press(now, px, py)
+                    self._press = None
+                self._button_up = now
+                self._check_tearoff(now)
                 return
+            if self._press is None:
+                # The first tick that sees the button held. It went down at most
+                # one poll earlier, which is when _button_up was last stamped.
+                self._press = _Press(at=self._button_up, point=(px, py),
+                                     trigger=self._trigger_held(mask))
+            elif self._trigger_held(mask):
+                # Latch it: if the modifier shows up a tick after the button, the
+                # gesture was still made with the trigger held.
+                self._press.trigger = True
             if not self._last_move:
                 return
             age = time.monotonic() - self._last_move[1]
@@ -183,6 +290,11 @@ class DragWatcher:
             if not self._trigger_held(mask):
                 return
             self._begin(px, py)
+            if self.drag is not None:
+                # A window is being dragged; that owns the gesture. A tear-off must
+                # not also fire when it ends, or two windows move for one release.
+                self._press = None
+                self._armed = None
             return
 
         # Drag in progress.
@@ -257,6 +369,74 @@ class DragWatcher:
         self._update_highlight(self.drag, px, py)
         if self.on_start:
             self.on_start(self.drag)
+
+    def _release_press(self, now: float, px: int, py: int) -> None:
+        """The button came up without a drag ever starting. A tear-off?
+
+        What makes this the end of a tab drag rather than a click, a text
+        selection, or someone resting the cursor with Shift down:
+
+        * the trigger was held during the press (``_press.trigger``),
+        * the pointer travelled - tearing a tab out always moves it,
+        * the press lasted long enough to be a gesture,
+        * and it ended over a zone, which is where the user meant to put it.
+
+        Nothing managed moved, or a drag would have started. The window is not
+        there yet: applications map it after the release, so arm and let
+        :meth:`_check_tearoff` catch it.
+        """
+        self._armed = None
+        press = self._press
+        if press is None or not self.tearoff or not press.trigger:
+            return
+        if now - press.at < TEAROFF_MIN_HOLD_S:
+            return
+        if abs(px - press.point[0]) + abs(py - press.point[1]) \
+                < TEAROFF_MIN_TRAVEL_PX:
+            return
+        mon = monitor_at(self.monitors_fn(), px, py)
+        if mon is None:
+            return
+        zones = self.zones_fn(mon)
+        indices = target_at(zones, px, py, self.allow_spanning, self.span_px)
+        if not indices:
+            return                      # released outside every zone
+        self._armed = _ArmedTearOff(released_at=now, point=(px, py), monitor=mon,
+                                    zones=zones, indices=indices)
+
+    def _check_tearoff(self, now: float) -> None:
+        """Has the window an armed release was waiting for appeared under the cursor?
+
+        Checked from an idle tick, once the application has had ``TEAROFF_SETTLE_S``
+        to place it. The candidate must be the managed window at the release point
+        *and* have appeared after the button went up - a window that was already
+        there says nothing happened, and windows mapped before this daemon started
+        have no birth time at all, so they can never be mistaken for torn-off tabs.
+        """
+        arm = self._armed
+        if arm is None:
+            return
+        if now - arm.released_at > TEAROFF_WINDOW_S:
+            self._armed = None          # nothing appeared; it was not a tear-off
+            return
+        if now - arm.released_at < TEAROFF_SETTLE_S:
+            return
+        hit = self.xw.topmost_at(arm.point[0], arm.point[1], slop=HIT_SLOP)
+        if hit is None or hit.xid == self.drag_xid_ignore:
+            return
+        born = max(self._born.get(hit.frame, 0.0), self._born.get(hit.xid, 0.0))
+        if born <= arm.released_at:
+            return                      # still waiting for the new window to land
+        self._armed = None
+        log.info(
+            "torn-off window %s appeared at (%d,%d) %.0f ms after release",
+            (hit.title or hit.key)[:40], arm.point[0], arm.point[1],
+            (born - arm.released_at) * 1000,
+        )
+        if self.on_tearoff:
+            self.on_tearoff(TearOff(xid=hit.xid, info=hit, monitor=arm.monitor,
+                                    zones=arm.zones, indices=arm.indices,
+                                    pointer=arm.point))
 
     def _update_highlight(self, drag: Drag, px: int, py: int) -> None:
         # Follow the pointer across displays, like FancyZones does.

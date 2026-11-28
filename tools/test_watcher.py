@@ -11,10 +11,19 @@ of them can be satisfied by something the user never touched:
     keeps driving it,
   * a configure also arrives for a pure restack, where nothing moved at all.
 
-These drive the watcher with synthetic events and a stub X connection - no
-display, no pointer - because the question is purely "which window did you pick,
-and why". The Firefox case that started this is scenario 4: a window created
-while the button is held must never be claimed, and must still be zoned later.
+These drive the watcher with synthetic events and a stub X connection - no display
+and no pointer, because the question is purely "which window did you pick, and
+why". Two cases matter most:
+
+  * the Firefox case that started this: a window created while the button is held
+    must never be claimed, and must still be zoned later;
+  * the tear-off, where nothing managed moves at all so nothing is claimed - and
+    the window that appears after the release is placed in the zone the gesture
+    ended over, provided it was a gesture (trigger held, pointer travelled, long
+    enough) and it ended over a zone.
+
+The timed rules are waited out for real rather than with a fake clock: a settle
+delay that only exists against ``time.monotonic()`` is worth testing that way.
 
     ./tools/test_watcher.py
 """
@@ -23,6 +32,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -42,16 +52,26 @@ class StubXWin:
         self.pointer_state = (0, 0, 0)
         #: Windows hit-testable by topmost_at, bottom of the stack first.
         self.stack: list[WindowInfo] = []
+        #: frame xid -> where it is now. Where a window is belongs to the
+        #: connection, not to the description of it: scenarios share window
+        #: objects, and mutating those would leak one scenario's moves into the
+        #: next - which then read as "this window moved" for a restack.
+        self.pos: dict[int, Rect] = {}
 
     def add(self, info: WindowInfo) -> None:
         self.stack.append(info)
+        self.pos[info.frame] = info.frame_rect
+
+    def relocate(self, info: WindowInfo, rect: Rect) -> None:
+        """The window is somewhere else now, because the WM moved it."""
+        self.pos[info.frame] = rect
 
     def pointer(self) -> tuple[int, int, int]:
         return self.pointer_state
 
     def topmost_at(self, x, y, windows=None, slop=0):
         for inf in reversed(self.stack):
-            if inf.frame_rect.contains(x, y, slop):
+            if self.pos.get(inf.frame, inf.frame_rect).contains(x, y, slop):
                 return inf
         return None
 
@@ -82,9 +102,12 @@ class Rig:
                            work=Rect(0, 0, 2000, 1200), primary=True)
         self.zones = [Rect(0, 0, 1000, 1200), Rect(1000, 0, 1000, 1200)]
         self.started: list[int] = []
+        #: Tear-offs the watcher reported, in order.
+        self.torn: list = []
         self.w = DragWatcher(
             self.xw, lambda: [self.mon], lambda m: self.zones, trigger="shift",
             on_start=lambda d: self.started.append(d.xid),
+            on_tearoff=lambda t: self.torn.append(t),
         )
 
     def appear(self, info: WindowInfo) -> None:
@@ -118,6 +141,40 @@ class Rig:
                                         info.frame_rect.w, info.frame_rect.h))
         self.w.handle_x_event(configure(info.xid, x, y + 32,
                                         info.rect.w, info.rect.h))
+        self.xw.relocate(info, Rect(x, y, info.frame_rect.w, info.frame_rect.h))
+
+    def release(self, x: int, y: int) -> None:
+        """The tick on which the button is no longer held, at this point."""
+        self.xw.pointer_state = (x, y, 0)
+        self.w.tick()
+
+    def ticks_while_idle(self, seconds: float) -> None:
+        """Keep ticking with nothing held, so timed rules get their chance.
+
+        The watcher measures real time, so a tear-off has to wait out its settle
+        delay the same way the daemon would; faking the clock would test something
+        the running code never does.
+        """
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.xw.pointer_state = (0, 0, 0)
+            self.w.tick()
+            time.sleep(0.01)
+
+    def tear_off(self, from_pt: tuple[int, int], to_pt: tuple[int, int],
+                 tab: WindowInfo | None = None, hold_for: float = 0.25,
+                 shift: bool = True) -> None:
+        """The whole Firefox gesture: press a tab, drag, release, window appears.
+
+        Nothing managed moves while the button is held - that is what makes it a
+        tear-off rather than a drag - and the new window is mapped only after the
+        release, roughly where the cursor was.
+        """
+        self.hold(*from_pt, shift=shift)
+        time.sleep(hold_for)
+        self.release(*to_pt)
+        if tab is not None:
+            self.born_now(tab)
 
 
 class Report:
@@ -232,6 +289,94 @@ def main() -> int:
     else:
         r.check("the drag is cancelled when its window dies", False,
                 "no drag to cancel")
+
+    # --- tearing a tab out: nothing to drag, but a zone was pointed at -------
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    tab = window(0xC0, 0xD0, Rect(420, 820, 600, 300), "torn-off tab")
+    rig.tear_off((300, 200), (500, 900), tab)      # released over zone 1
+    rig.ticks_while_idle(0.25)
+    r.check("a window appearing after a Shift press goes in the zone pointed at",
+            len(rig.torn) == 1 and rig.torn[0].xid == tab.xid
+            and rig.torn[0].indices == (0,),
+            f"{[(t.info.title, t.indices) for t in rig.torn]}")
+
+    # ... without the trigger held, the browser keeps its own placement.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.tear_off((300, 200), (500, 900),
+                 window(0xC1, 0xD1, Rect(420, 820, 600, 300), "tab, no trigger"),
+                 shift=False)
+    rig.ticks_while_idle(0.25)
+    r.check("no trigger held: the new window is left to the browser",
+            not rig.torn, f"{len(rig.torn)} reported")
+
+    # ... a click is not a gesture, however briefly a window appears after it.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.tear_off((300, 200), (500, 900),
+                 window(0xC2, 0xD2, Rect(420, 820, 600, 300), "popup"),
+                 hold_for=0.0)
+    rig.ticks_while_idle(0.25)
+    r.check("a quick Shift-click does not arm anything", not rig.torn)
+
+    # ... released in the gap between zones: no target, so nothing to do.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.zones = [Rect(0, 0, 900, 1200), Rect(1100, 0, 900, 1200)]
+    rig.tear_off((300, 200), (1000, 900),
+                 window(0xC3, 0xD3, Rect(1000, 820, 600, 300), "tab in the gap"))
+    rig.ticks_while_idle(0.25)
+    r.check("released between zones: nothing is claimed", not rig.torn)
+
+    # ... released on the line: same spanning rule as a normal drop.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.tear_off((300, 200), (1000, 900),
+                 window(0xC5, 0xD5, Rect(960, 820, 600, 300), "tab on the line"))
+    rig.ticks_while_idle(0.25)
+    r.check("released on the line, a tear-off takes both zones",
+            len(rig.torn) == 1 and rig.torn[0].indices == (0, 1),
+            f"{[t.indices for t in rig.torn]}")
+
+    # ... nothing appears at all (a text selection): the arm expires rather than
+    #     blaming the window that was already under the cursor.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.tear_off((300, 200), (300, 350), None)
+    rig.ticks_while_idle(0.9)
+    r.check("when no window appears, the one already there is not blamed",
+            not rig.torn, f"{[(t.info.title, t.indices) for t in rig.torn]}")
+
+    # ... a real drag owns its release: only the dragged window moves.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.hold(300, 200)
+    rig.move(a, 200, 700)             # the browser itself is being dragged
+    rig.hold(500, 900)                # ... now over zone 1
+    started = rig.w.drag is not None and rig.w.drag.xid == a.xid
+    rig.release(500, 900)
+    rig.born_now(window(0xC4, 0xD4, Rect(420, 820, 600, 300), "late window"))
+    rig.ticks_while_idle(0.25)
+    r.check("a real drag still starts", started)
+    r.check("and its release does not also place something else", not rig.torn)
+
+    # ... the setting turns the whole thing off.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.w.tearoff = False
+    rig.tear_off((300, 200), (500, 900),
+                 window(0xC6, 0xD6, Rect(420, 820, 600, 300), "tab, setting off"))
+    rig.ticks_while_idle(0.25)
+    r.check("snap_torn_off_tabs=false leaves torn-off tabs alone", not rig.torn)
 
     # --- bookkeeping is pruned when windows go away ------------------------
     rig = Rig()

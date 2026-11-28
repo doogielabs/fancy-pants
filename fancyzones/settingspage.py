@@ -340,6 +340,13 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._combo(grid, 7, "Frame of desktop around the grid", "edge_gap",
                     [("full", "As thick as the gap between two zones"),
                      ("half", "Half that - like FancyZones")])
+        self._check(grid, 8, "A browser tab torn out lands in the zone it was "
+                            "dropped on", "snap_torn_off_tabs",
+                    "Tearing a tab out creates its window when you let go, so no "
+                    "window is dragged and no overlay appears. If you were holding "
+                    "the trigger and released over a zone, the new window goes "
+                    "there. Turn this off to leave torn-off tabs exactly where the "
+                    "browser puts them.")
 
     def _build_keys(self, parent: Gtk.Box) -> None:
         grid = self._frame(
@@ -397,7 +404,8 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._syncing = True
         s = self.cfg.settings
         for key in ("show_overlay_on_drag", "show_zone_numbers", "dim_others",
-                    "zone_spanning", "fill_cell_sized", "zone_cycle"):
+                    "zone_spanning", "fill_cell_sized", "zone_cycle",
+                    "snap_torn_off_tabs"):
             getattr(self, f"w_{key}").set_active(bool(getattr(s, key)))
         self._set_combo("trigger", s.trigger)
         self._set_combo("swap_modifier", s.swap_modifier)

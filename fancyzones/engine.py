@@ -19,7 +19,7 @@ from ._gi import GLib
 from .display import Monitor, list_monitors, monitor_at
 from .geometry import Rect, bounding_box
 from .overlay import OverlaySet
-from .watcher import Drag, DragWatcher
+from .watcher import Drag, DragWatcher, TearOff
 from .xwin import WindowInfo, XWin, modifier_mask_for
 
 log = logging.getLogger("fancy-zones")
@@ -95,6 +95,8 @@ class Engine:
             on_end=self._on_drag_end,
             allow_spanning=cfg.settings.zone_spanning,
             span_px=cfg.settings.span_tolerance_px,
+            on_tearoff=self._on_tearoff,
+            tearoff=cfg.settings.snap_torn_off_tabs,
         )
 
     def apply_settings(self) -> None:
@@ -102,6 +104,7 @@ class Engine:
         self.watcher.trigger = self.cfg.settings.trigger
         self.watcher.allow_spanning = self.cfg.settings.zone_spanning
         self.watcher.span_px = self.cfg.settings.span_tolerance_px
+        self.watcher.tearoff = self.cfg.settings.snap_torn_off_tabs
 
     # -------------------------------------------------------------- geometry
     def layout_for(self, monitor: Monitor) -> Layout | None:
@@ -496,6 +499,29 @@ class Engine:
             lambda: self._apply_drop(drag.xid, mon, indices, drag.zones,
                                      self.swap_wanted(drag)),
         )
+
+    def _on_tearoff(self, tear: TearOff) -> None:
+        """Place a window an application created at the end of the user's drag.
+
+        Dragging a tab out of a browser ends with exactly what the user pointed at:
+        a new window under the cursor, in the zone their hand was over. The browser
+        has finished placing it by now - that is what the watcher waits for - so
+        this is the one moment moving it cannot fight anybody.
+
+        Never a swap. The window came from a tab, not from another zone, so it has
+        no space to give back; it joins whatever already occupies the target.
+        """
+        mon = monitor_at(self.monitors, *tear.pointer) or tear.monitor
+        zones = self.zones_px(mon) or tear.zones
+        indices = tuple(i for i in tear.indices if 0 <= i < len(zones))
+        if not indices:
+            return
+        log.info(
+            "torn-off window %s -> %s on %s",
+            (tear.info.title or tear.info.key)[:40], _zone_label(indices),
+            mon.name,
+        )
+        self._apply_drop(tear.xid, mon, indices, zones, swap=False)
 
     def _apply_drop(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
                     zones: list[Rect], swap: bool = True) -> bool:

@@ -111,9 +111,16 @@ it. Releasing outside every zone leaves the window where you put it.
 whose own geometry changed - not merely the topmost thing under the cursor - and a
 window that appears while the button is held is left alone. That is what stops
 tearing a Firefox tab into its own window from dragging whatever happened to be
-under the pointer, or fighting the browser for control of the new tab window:
-Firefox makes and moves that window itself during its own drag. Zone the torn-off
-tab afterwards by dragging its titlebar, or press `Super+Alt+<n>`.
+under the pointer, or fighting the browser for control of the new tab window.
+
+**A torn-off tab still lands in your zone.** Tearing a tab out moves no window we
+can grab - Firefox creates the tab window when you let go - so no overlay appears
+during that drag. But if you held the trigger and released over a zone, the window
+that appears there is placed in it, spanning included. It never swaps with the
+zone's occupant, since the tab has no space of its own to give back. Turn this off
+with `fancy-zones set snap_torn_off_tabs false`. Without Shift held, or released
+between zones, the browser keeps the window exactly where it put it; dragging its
+titlebar afterwards, or `Super+Alt+<n>`, works either way.
 
 **Several windows can share one zone.** Dropping onto an occupied zone normally
 just stacks the two: both fill the zone and whichever is focused is on top, which
@@ -264,7 +271,8 @@ act on than a binding that quietly depends on Caps Lock.
     "trigger": "shift", "gap": 8, "show_overlay_on_drag": true,
     "zone_spanning": true, "span_tolerance_px": 26,
     "fill_cell_sized": true, "edge_gap": "full",
-    "swap_on_drop": "modifier", "swap_modifier": "ctrl", "zone_cycle": true
+    "swap_on_drop": "modifier", "swap_modifier": "ctrl", "zone_cycle": true,
+    "snap_torn_off_tabs": true
   },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {
@@ -312,6 +320,8 @@ of a wider strip below those windows.
 python3 -m fancyzones doctor    # environment
 python3 -m fancyzones probe     # live detector output; press q to quit
 ./tools/probe_events.py         # what X really sends on move / restack / map
+./tools/trace_drag.py           # timeline of button, moves and new windows - reads
+                                # the gestures, never acts on them
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
@@ -373,6 +383,7 @@ tools/
   check_overlay.py   pixel verification of the overlay
   probe_drag.py      live detector diagnostics
   probe_events.py    raw X structure events for move / restack / map
+  trace_drag.py      what a gesture really moves - button, moves, new windows
 docs/platform-notes.md   everything learned about Muffin's quirks
 ```
 
