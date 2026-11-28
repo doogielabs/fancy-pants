@@ -132,6 +132,58 @@ class Engine:
                 return i
         return None
 
+    def fit_size(
+        self,
+        xid: int,
+        monitor: Monitor,
+        target: Rect,
+        zones: list[Rect] | None = None,
+    ) -> Rect:
+        """Resize a target to a size the application can actually adopt.
+
+        A terminal is measured in character cells (8x17 here): hand it a height of
+        1020 and it floors to 57 rows, which leaves a strip of desktop above the
+        panel - the "window shrinks a bit" complaint. Ask instead for a height
+        that is already a whole number of cells and there is nothing left to
+        round, so the window fills the zone.
+
+        The extra cell is taken only while it stays inside the space that is
+        genuinely free below and to the right - the work-area edge, or the next
+        zone in that direction - so this can never bury a neighbour's titlebar or
+        slide a window under the panel.
+        """
+        inc_w, inc_h = self.xw.size_increments(xid)
+        if not (inc_w or inc_h):
+            return target
+        base_w, base_h = self.xw.size_base(xid)
+        l, r, t, b = self.xw.extents(xid)
+
+        right_limit = monitor.work.right
+        bottom_limit = monitor.work.bottom
+        for z in zones if zones is not None else self.zones_px(monitor):
+            if z.as_tuple() == target.as_tuple():
+                continue
+            if z.x < target.right and z.right > target.x and z.y >= target.bottom:
+                bottom_limit = min(bottom_limit, z.y)     # zone below this column
+            if z.y < target.bottom and z.bottom > target.y and z.x >= target.right:
+                right_limit = min(right_limit, z.x)       # zone right of this row
+
+        w = self._nearest_step(target.w - l - r,
+                               right_limit - target.x - l - r, base_w, inc_w)
+        h = self._nearest_step(target.h - t - b,
+                               bottom_limit - target.y - t - b, base_h, inc_h)
+        return Rect(target.x, target.y, max(1, w + l + r), max(1, h + t + b))
+
+    @staticmethod
+    def _nearest_step(want: int, allowed: int, base: int, inc: int) -> int:
+        """The achievable size closest to ``want``, never larger than ``allowed``."""
+        if inc <= 0:
+            return max(1, want)
+        if want < base + inc or allowed < base + inc:
+            return max(1, min(want, allowed))
+        k = min(round((want - base) / inc), (allowed - base) // inc)
+        return max(1, base + max(0, k) * inc)
+
     # ------------------------------------------------------------ placement
     def snap(
         self,
@@ -168,6 +220,10 @@ class Engine:
         if any(not (0 <= i < len(zones)) for i in indices):
             return False
         target = bounding_box([zones[i] for i in indices])
+        if self.cfg.settings.fill_cell_sized:
+            # Cell-sized applications floor whatever they are handed; give them a
+            # size that needs no rounding so the zone is actually covered.
+            target = self.fit_size(xid, monitor, target, zones)
         info = info or self.xw.info(xid)
         if info is None:
             return False

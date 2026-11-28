@@ -50,6 +50,14 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   ends up wherever the last of those landed: a titlebar too high. Compare size
   with `XWin.size_tolerance()` (one increment) and only compensate size when the
   window has no increments at all.
+* **Don't just tolerate that rounding - pre-empt it.** Handing gnome-terminal a
+  client height of 1020 makes it floor to 57 rows (1005) and leaves a visible
+  strip of desktop above the panel. Handing it `base + ceil(...)` = 1022 gives 58
+  rows with nothing left to round, and the window fills the zone, overfilling its
+  4 px inset by 2 px and still stopping short of the work-area edge. That is
+  `Engine.fit_size`: it picks the achievable size nearest the zone, capped so it
+  never covers the panel or the neighbouring zone (`settings.fill_cell_sized`).
+  Measured on this desktop: gap 15px -> overfill 2px.
 * After a drag release, Muffin applies its own trailing configure. Snapping
   immediately gets clobbered, so the engine waits ~70 ms, snaps, then re-asserts
   once at ~180 ms (`Engine._apply_drop` / `_reassert`).

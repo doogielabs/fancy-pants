@@ -135,7 +135,7 @@ python3 -m fancyzones status
   "version": 1,
   "settings": {
     "trigger": "shift", "gap": 8, "show_overlay_on_drag": true,
-    "zone_spanning": true, "span_tolerance_px": 26
+    "zone_spanning": true, "span_tolerance_px": 26, "fill_cell_sized": true
   },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {
@@ -156,6 +156,12 @@ monitor key embeds the current mode (`DP-4|2160x3840`), so a rotated display
 gets its own layout and rotating back restores the old one. `gap` separates
 neighbouring zones; `margin` insets everything from the display edge;
 `workarea_only` keeps zones clear of panels.
+
+Terminals are sized in character cells, so a zone height of 1052 gets floored to
+57 rows and leaves a strip of desktop above the panel. With `fill_cell_sized`
+(on) fancy-zones asks them for a height that is already a whole number of rows,
+so they fill the zone instead - capped so they never cover the panel or the zone
+below.
 
 ## Testing
 

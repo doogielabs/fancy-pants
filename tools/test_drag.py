@@ -102,12 +102,13 @@ class Harness:
 
     # -- throwaway windows -------------------------------------------------
     def make_window(self, rect: Rect, title: str,
-                    inc: tuple[int, int] = (0, 0)) -> int:
+                    inc: tuple[int, int] = (0, 0),
+                    base: tuple[int, int] = (0, 0)) -> int:
         """Create a throwaway managed window.
 
-        ``inc`` sets ICCCM resize increments, i.e. makes the window only sizeable
-        in steps of that many pixels - what a terminal does with its character
-        cell. Placement has to cope with that, so the tests need one too.
+        ``inc`` sets ICCCM resize increments and ``base`` the fixed overhead on
+        top of them - together exactly what a terminal advertises, so the tests
+        can reproduce its "any size I ask for gets rounded" behaviour.
         """
         w = self.xw.root.create_window(
             x=rect.x, y=rect.y, width=rect.w, height=rect.h, border_width=0,
@@ -120,8 +121,11 @@ class Harness:
         flags = 1 | 4                      # USPosition | USSize
         if inc != (0, 0):
             flags |= 16                    # PResizeInc
+        if base != (0, 0):
+            flags |= 64                    # PBaseSize
         hints = [flags, rect.x, rect.y, rect.w, rect.h,
-                 0, 0, 0, 0, inc[0], inc[1]] + [0] * 8
+                 0, 0, 0, 0, inc[0], inc[1],
+                 0, 0, 0, 0, base[0], base[1], 0] + [0] * 4
         w.change_property(
             self.xw.d.intern_atom("WM_NORMAL_HINTS"),
             self.xw.d.intern_atom("WM_SIZE_HINTS"), 32, hints,
@@ -584,6 +588,42 @@ def test_placement(h: Harness, r: Results) -> None:
     r.check("a titlebar-sized displacement IS detected",
             not h.xw.in_zone(inc_win, want),
             f"visible={h.xw.visible_rect(inc_win).as_tuple()}")
+    h.destroy_windows()
+
+    # Cell-sized apps floor whatever size they are handed, which is what left a
+    # strip of desktop above the taskbar. fit_size must hand them a size that
+    # needs no rounding - without covering the panel or the zone underneath.
+    cell = h.make_window(Rect(mon.work.x + 300, mon.work.y + 300, 900, 600),
+                         "fz-cell", inc=(8, 17), base=(14, 2))
+    r.check("cell hints are readable",
+            h.xw.size_increments(cell) == (8, 17)
+            and h.xw.size_base(cell) == (14, 2),
+            f"inc={h.xw.size_increments(cell)} base={h.xw.size_base(cell)}")
+
+    bottom_zone = max(zones, key=lambda z: z.bottom)
+    fit = h.engine.fit_size(cell, mon, bottom_zone)
+    _l, _r, top_ext, bot_ext = h.xw.extents(cell)
+    inner_h = fit.h - top_ext - bot_ext
+    r.check("fitted height is a whole number of rows", (inner_h - 2) % 17 == 0,
+            f"client height {inner_h}px")
+    r.check("fitted window reaches the zone bottom (no strip above the panel)",
+            fit.bottom >= bottom_zone.bottom - 1 and fit.bottom <= mon.work.bottom,
+            f"fitted bottom {fit.bottom}, zone {bottom_zone.bottom}, "
+            f"work area ends {mon.work.bottom}")
+
+    top_zone = min(zones, key=lambda z: z.y)
+    below = [z for z in zones if z.y >= top_zone.bottom
+             and z.x < top_zone.right and z.right > top_zone.x]
+    if below:
+        fit_top = h.engine.fit_size(cell, mon, top_zone)
+        limit = min(z.y for z in below)
+        r.check("growing never covers the zone below", fit_top.bottom <= limit,
+                f"fitted bottom {fit_top.bottom}, next zone starts {limit}")
+
+    plain = h.make_window(Rect(mon.work.x + 100, mon.work.y + 100, 800, 500),
+                          "fz-plain")
+    r.check("windows without resize increments are left exactly as asked",
+            h.engine.fit_size(plain, mon, bottom_zone) == bottom_zone)
     h.destroy_windows()
 
     # Spanning: the window must fill the bounding box of a neighbouring pair.

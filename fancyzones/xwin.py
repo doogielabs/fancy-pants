@@ -47,6 +47,8 @@ _MW_X, _MW_Y, _MW_W, _MW_H = 1 << 8, 1 << 9, 1 << 10, 1 << 11
 _GRAVITY_NORTH_WEST = X.NorthWestGravity  # 1
 #: WM_NORMAL_HINTS flag: the width/height increment fields are meaningful.
 _P_RESIZE_INC = 1 << 4
+#: WM_NORMAL_HINTS flag: the base width/height fields are meaningful.
+_P_BASE_SIZE = 1 << 6
 
 
 @dataclass
@@ -167,6 +169,22 @@ class XWin:
         if len(v) < 11 or not int(v[0]) & _P_RESIZE_INC:
             return (0, 0)
         return (max(0, int(v[9])), max(0, int(v[10])))
+
+    def size_base(self, xid: int) -> tuple[int, int]:
+        """Fixed overhead a window adds on top of its resize increments.
+
+        For a terminal this is the padding around the character grid, so an exact
+        size is ``base + rows * increment``.
+        """
+        p = self.win(xid).get_full_property(
+            Xatom.WM_NORMAL_HINTS, Xatom.WM_SIZE_HINTS
+        )
+        if p is None:
+            return (0, 0)
+        v = list(p.value)
+        if len(v) < 17 or not int(v[0]) & _P_BASE_SIZE:
+            return (0, 0)
+        return (max(0, int(v[15])), max(0, int(v[16])))
 
     def size_tolerance(self, xid: int) -> int:
         """How far a window's size may legitimately miss its zone."""

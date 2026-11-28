@@ -101,6 +101,9 @@ class Settings:
     zone_spanning: bool = True
     #: How close to that border (px) counts as "on the border".
     span_tolerance_px: int = 26
+    #: Give cell-sized apps (terminals) a size they can adopt exactly, so they
+    #: fill the zone instead of flooring to a row and leaving a strip of desktop.
+    fill_cell_sized: bool = True
     #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
     excluded_classes: list[str] = field(
         default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
@@ -140,6 +143,7 @@ class Settings:
             "drag_threshold": self.drag_threshold,
             "zone_spanning": self.zone_spanning,
             "span_tolerance_px": self.span_tolerance_px,
+            "fill_cell_sized": self.fill_cell_sized,
             "excluded_classes": self.excluded_classes,
             "colors": self.colors,
             "hotkeys": self.hotkeys,
