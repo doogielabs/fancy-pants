@@ -47,7 +47,8 @@ from fancyzones.xwin import WindowInfo  # noqa: E402
 
 
 class StubXWin:
-    """Just the three things the watcher asks an XWin for."""
+    """Just what the watcher asks an :class:`XWin` for - keep it in step with the
+    real class, or a change to one of those calls only fails against a display."""
 
     def __init__(self) -> None:
         self.pointer_state = (0, 0, 0)
@@ -78,6 +79,9 @@ class StubXWin:
 
     def is_viewable(self, xid: int) -> bool:
         return any(i.xid == xid for i in self.stack)
+
+    def forget(self, xid: int) -> None:
+        """The real XWin drops its frame/method caches; this stub keeps none."""
 
 
 def window(xid: int, frame: int, rect: Rect, title: str) -> WindowInfo:

@@ -305,6 +305,19 @@ class XWin:
         except error.XError:
             return None
 
+    def forget(self, xid: int) -> None:
+        """Drop what we remembered about a window that is going away.
+
+        Ids come back. A client that reuses an id would otherwise inherit the old
+        window's frame - and with :meth:`extents` that is the difference between a
+        titlebar's height of error and none. Dropping entries whose *frame* is this
+        id covers the case where the decoration dies just before its client.
+        """
+        self._frame_cache.pop(xid, None)
+        self._move_method.pop(xid, None)
+        for client, frame in [kv for kv in self._frame_cache.items() if kv[1] == xid]:
+            self._frame_cache.pop(client, None)
+
     def frame_of(self, xid: int) -> int | None:
         """Ancestor that is a direct child of the root window."""
         cached = self._frame_cache.get(xid)
@@ -324,15 +337,35 @@ class XWin:
         return None
 
     def extents(self, xid: int) -> tuple[int, int, int, int]:
-        """Reported decoration size, clamped to something sane.
+        """The decoration a placement has to allow for - **only if there is a
+        window that can actually paint it**.
 
-        Some toolkits publish nonsense here, and a wild value would otherwise
-        turn into a negative coordinate that cannot even be packed into the
-        unsigned ``_NET_MOVERESIZE_WINDOW`` payload.
+        ``_NET_FRAME_EXTENTS`` is a claim, and some applications make a claim about
+        a decoration the window manager never drew. Orca Slicer publishes 32 px on
+        top while sitting as a **direct child of the root**, reparented by nobody:
+        it draws its own title bar inside its client area. Believing the number put
+        the window a titlebar below the top of its zone - and, because the same
+        number is what verifies the placement, logged "off by 0px" the whole time.
+
+        So check the claim against the tree. No frame window means no decoration:
+        the visible rectangle is the client rectangle, exactly as the user sees it.
+        Values are also clamped, because a wild one would otherwise turn into a
+        negative coordinate that cannot even be packed into the unsigned
+        ``_NET_MOVERESIZE_WINDOW`` payload.
         """
+        raw = self._raw_extents(xid)
+        if not any(raw):
+            return (0, 0, 0, 0)
+        frame = self.frame_of(xid)
+        if frame is None or frame == xid:
+            return (0, 0, 0, 0)
+        return raw
+
+    def _raw_extents(self, xid: int) -> tuple[int, int, int, int]:
         e = self._cardinals(self.win(xid), "_NET_FRAME_EXTENTS")
         if len(e) != 4:
             return (0, 0, 0, 0)
+
         def clamp(v: int) -> int:
             v = int(v)
             if v < 0:      # some clients store -1 for "no decoration"
@@ -358,6 +391,16 @@ class XWin:
         if not self.is_viewable(xid):
             return None
         w = self.win(xid)
+        try:
+            return self._info(w, xid)
+        except error.XError:
+            # The window died between the viewability check and a property read.
+            # A sweep touches dozens of them, and one that closes mid-read must not
+            # take the whole tick - or a queued re-assert - down with it.
+            self.forget(xid)
+            return None
+
+    def _info(self, w, xid: int) -> WindowInfo | None:
         types = set(self._atoms(w, "_NET_WM_WINDOW_TYPE"))
         if types & self._skip_atoms:
             return None

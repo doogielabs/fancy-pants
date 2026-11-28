@@ -277,6 +277,8 @@ class DragWatcher:
             if etype == X.DestroyNotify:
                 self._geom.pop(xid, None)
                 self._born.pop(xid, None)
+                # An id the server recycles must not inherit a decoration.
+                self.xw.forget(xid)
             if self.drag and xid in (self.drag.xid, self.drag.info.frame):
                 self.cancel()
 

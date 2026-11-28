@@ -115,6 +115,16 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
 
 ## Geometry
 
+* **`_NET_FRAME_EXTENTS` is a claim, not evidence - and some clients claim a
+  decoration the WM never drew.** Orca Slicer publishes `(0, 0, 32, 0)` while sitting
+  as a **direct child of the root**, reparented by nobody, because it paints its own
+  title bar inside its client area. Believing it placed the window 32 px below the top
+  of every zone - and since the same number verifies the placement, the log said
+  "off by 0px" while the user watched the gap. So `XWin.extents()` asks the tree
+  first: **no frame window means no decoration**, and the visible rect is the client
+  rect. Everything (placement, drop verification, drag hit-testing) derives from that
+  one number, which is why the check belongs there and not at each call site.
+  Verified live: the same snap went from a 32 px gap to 0 px.
 * Cinnamon's frames are bigger than their client by the decoration **and**
   invisible resize borders: measured `+20 px` wide, `+50 px` tall, with the
   client at offset `(10, 40)` inside the frame while `_NET_FRAME_EXTENTS`
@@ -257,6 +267,24 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   on a portrait panel whose chip is narrowest, the third line simply vanished.
 
 ## Grabbing keys
+
+* **A chord whose first key is Super never reaches our grab.** Measured against the
+  daemon's own bindings with counters in `status.json`: `<Super><Alt>4` pressed with
+  Super down first leaves `pressed` at 0 - the event is not refused, it simply never
+  arrives - while the same chord with **Alt down first** arrives and snaps. Anything
+  taken before that (an active grab by the desktop as soon as Super goes down) leaves
+  every other client's passive grab unable to activate for the rest of the hold, and
+  X has no query for who holds the keyboard.
+  * Consequence for users: the default `<Super><Alt>` prefix fires only if Alt (or
+    Ctrl/Shift) goes down before Super. `fancy-zones status` counts presses, so
+    "did my keystroke reach us?" is answerable without guessing.
+  * It is not fixable from here without grabbing Super itself, which replaces the
+    desktop's own binding for it - the last XGrabKey on a key/mod wins. Not worth
+    stealing an overview key for; a prefix without Super is the honest alternative.
+* **Counters written once are counters that lie.** status.json used to be published at
+  startup only, so the press counts answered "did my keypress arrive?" with whatever
+  was true before anyone touched the keyboard. They are republished from the
+  maintenance tick, and only when a count has moved.
 
 * `XGrabKey` refusal arrives as an **asynchronous BadAccess**, so a `try/except`
   around the call never fires. Install `Display.set_error_handler(fn)` - note it

@@ -20,12 +20,13 @@ Working and tested against the live display:
 | Overlay with zone numbers and highlight | tested: geometry exact, click-through |
 | Stack several windows in one zone | works |
 | Swap them by dropping with Ctrl held (opt-in per drop) | tested, pixel-exact |
-| Keyboard snapping `Super+Alt+1..9` | tested end-to-end through the daemon |
+| Keyboard snapping `Super+Alt+1..9` | works - press Alt before Super, see below |
 | Send window to next/previous display | works |
 | Cycle a window through its zones | works |
 | Cycle the windows stacked *inside* one zone (`Super+Alt+]`) | tested |
 | Undo a snap (`Super+Alt+U`) | tested |
 | Graphical layout editor | works (in use on three displays) |
+| Apps that draw their own title bar (Orca Slicer, Discord) | fill the zone exactly |
 | Hot-plug / resolution change handling | works (layouts keyed by mode) |
 
 ## Install
@@ -186,6 +187,20 @@ Defaults, all changeable in `~/.config/fancy-zones/config.json`:
 | `Super+Alt+U` | undo the last snap |
 | `Super+Alt+Z` | open the layout editor |
 
+**Press Alt first.** On Cinnamon these chords only fire if the non-Super modifier
+goes down *before* Super. Press Super first and the desktop takes the keyboard for
+the rest of the hold, so the chord never reaches us - nothing is refused, nothing is
+logged, the key simply does not arrive. Measured with the counters in
+`fancy-zones status`, which say how many presses reached the daemon since it started:
+
+```bash
+python3 -m fancyzones status | grep -A 1 "key presses"
+```
+
+If a press you know you made is not counted, that is what happened. A prefix without
+Super in it (`fancy-zones set hotkeys.zone_prefix '<Primary><Alt>'`) sidesteps it; so
+does dragging with Shift, which needs no chord at all.
+
 **Reaching a window underneath another.** When two or three windows share one
 zone, the topmost covers the rest completely and clicking can never get to them.
 `Super+Alt+]` walks that group in the WM's own stacking order - each press brings
@@ -334,6 +349,7 @@ of a wider strip below those windows.
 
 ```bash
 ./tools/test_geometry.py        # spanning rules - pure maths, no display needed
+./tools/test_xwin.py            # what a window's decoration really is - no display
 ./tools/test_watcher.py         # which window a drag belongs to - no display
 ./tools/test_drag.py placement  # exact fit in every zone of every display
 ./tools/test_drag.py            # everything, including simulated drags

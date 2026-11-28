@@ -222,8 +222,23 @@ class App:
             if mtime and mtime != self._cfg_mtime:
                 self._cfg_mtime = mtime
                 self.reload_config()
+            self._republish_counters()
         except Exception:
             log.exception("maintenance failed")
+
+    def _republish_counters(self) -> None:
+        """Keep the shortcut counts in status.json current.
+
+        They are otherwise written once, at startup, and "did my key press ever
+        arrive?" - the one question they exist to answer - gets answered with
+        whatever was true before the keyboard was touched. Rewrite only when a
+        count has moved, so an idle daemon writes no files.
+        """
+        seen = (self.hotkeys.pressed, self.hotkeys.mismatched,
+                self.hotkeys.triggered)
+        if seen != getattr(self, "_published_counts", None):
+            self.publish_status(True)
+            self._published_counts = seen
 
     def reload_config(self) -> None:
         """Pick up edits to config.json without a restart."""

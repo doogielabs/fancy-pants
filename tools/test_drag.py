@@ -933,7 +933,8 @@ def test_status(h: Harness, r: Results) -> None:
     from fancyzones.hotkeys import mods_of
 
     want_keys = {"running", "pid", "hotkeys_on", "zone_prefix",
-                 "bindings", "zone_key_failures", "config"}
+                 "bindings", "zone_key_failures", "config",
+                 "pressed", "mismatched", "triggered"}
     other = Display()
     keycode = other.keysym_to_keycode(XK.XK_F12)
     super_mask = mods_of("<Super>")
@@ -1023,6 +1024,28 @@ def test_status(h: Harness, r: Results) -> None:
         r.check("and the reason travels with it",
                 bool(back) and "partly bound" in back["bindings"][0]["note"],
                 str(back and back["bindings"][0]))
+
+        # Counting what arrives. "My shortcut does nothing" is three different
+        # bugs - the chord never reached us, it reached a bound key with the wrong
+        # modifiers, or it fired - and only the third leaves a snap in the log.
+        fired: list[str] = []
+        counted = Hotkeys(h.xw, Config.load(), on_action=fired.append)
+        counted.by_keycode[64] = (X.Mod4Mask | X.Mod1Mask, "zone1")
+
+        def press(detail: int, state: int):
+            return types.SimpleNamespace(type=X.KeyPress, detail=detail, state=state)
+
+        counted.handle(press(64, X.Mod4Mask | X.Mod1Mask))          # the binding
+        counted.handle(press(64, X.Mod1Mask))                # right key, wrong mods
+        counted.handle(press(65, X.Mod4Mask | X.Mod1Mask))          # unbound key
+        counted.handle(types.SimpleNamespace(type=X.KeyRelease, detail=64, state=0))
+        r.check("presses are counted as arrived, mistyped and fired",
+                (counted.pressed, counted.mismatched, counted.triggered) == (3, 1, 1),
+                str((counted.pressed, counted.mismatched, counted.triggered)))
+        r.check("only the matching press ran its action", fired == ["zone1"], str(fired))
+        r.check("and the counts travel with the status payload",
+                (counted.status_payload()["pressed"],
+                 counted.status_payload()["triggered"]) == (3, 1))
 
         # Let go entirely: the very same call must now succeed, or a refusal would
         # be permanent rather than a fact about that moment.

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -176,6 +177,20 @@ def cmd_identify(args) -> int:
             Gtk.main_iteration_do(False)
         time.sleep(0.02)
     return 0
+
+
+def _x_fd(xw) -> int | None:
+    """The socket behind an X connection, when this python-xlib exposes one.
+
+    Needed because ``next_event()`` blocks: without a way to wait *with a timeout*,
+    a tool that promises to stop after N seconds waits for an event instead, and an
+    idle window generates none. That is how ``test-window --seconds 3`` ended up
+    running forever.
+    """
+    try:
+        return xw.d.fileno()
+    except Exception:
+        return None
 
 
 def cmd_doctor(_args) -> int:
@@ -536,9 +551,19 @@ def cmd_test_window(args) -> int:
     print(f"test window {hex(int(w.id))} title={args.title!r} "
           f"at ({args.x},{args.y}) {args.w}x{args.h}; Ctrl-C to close")
     try:
-        deadline = time.time() + args.seconds
+        # ``next_event()`` blocks until something arrives, so a window nobody
+        # touches would sit here past its own deadline - the throwaway outlives
+        # ``--seconds`` and the test that spawned it waits forever. Select on the
+        # connection instead, with the remaining time as the timeout.
+        deadline = time.time() + max(1.0, args.seconds)
+        fd = _x_fd(xw)
         while time.time() < deadline:
-            xw.d.next_event()
+            left = max(0.0, deadline - time.time())
+            if fd is None:
+                time.sleep(min(0.25, left))
+                continue
+            if select.select([fd], [], [], min(0.25, left))[0]:
+                xw.d.next_event()
     except KeyboardInterrupt:
         pass
     w.destroy()
@@ -708,6 +733,16 @@ def _status(args) -> int:
     print(f"span borders  {'yes' if s.zone_spanning else 'no'}{span_note}")
     print(f"hotkeys       {'on' if s.enable_hotkeys else 'off'} "
           f"({s.hotkeys.get('zone_prefix')}1-{s.hotkeys.get('zone_prefix')}9)")
+    live = read_status() or {}
+    if live.get("running"):
+        seen = int(live.get("pressed", 0) or 0)
+        hit = int(live.get("triggered", 0) or 0)
+        wrong = int(live.get("mismatched", 0) or 0)
+        print(f"key presses   {seen} since the daemon started: {hit} triggered a "
+              f"shortcut, {wrong} landed on a bound key with other modifiers")
+        if not seen:
+            print("              none yet. Press a shortcut and run this again: "
+                  "still none means the chord is taken before it reaches us.")
     prefix = str(s.hotkeys.get("zone_prefix", ""))
 
     def _key(name: str) -> str:

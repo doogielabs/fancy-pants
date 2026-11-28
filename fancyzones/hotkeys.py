@@ -83,6 +83,14 @@ class Hotkeys:
         self.failed: list[str] = []
         #: action -> why it did not install, for the editor's warning column.
         self.refused: dict[str, str] = {}
+        #: Presses received since the daemon started, counted three ways. "My
+        #: shortcut does nothing" is otherwise unverifiable: whether the chord
+        #: never arrived, arrived on the right key with the wrong modifiers, or
+        #: matched and did its job are three different bugs, and only the last
+        #: one leaves anything in the log.
+        self.pressed = 0
+        self.mismatched = 0
+        self.triggered = 0
 
     # ------------------------------------------------------------------ setup
     def planned(self) -> list[tuple[str, str]]:
@@ -210,6 +218,11 @@ class Hotkeys:
             "zone_prefix": str(hk.get("zone_prefix", "")),
             "bindings": self.report(),
             "zone_key_failures": self.zone_key_failures(),
+            # Counted, not sampled: press the shortcut, run `fancy-zones status`
+            # again, and the line says which of the three stories is true.
+            "pressed": self.pressed,
+            "mismatched": self.mismatched,
+            "triggered": self.triggered,
             "config": str(config_path()),
         }
 
@@ -230,13 +243,16 @@ class Hotkeys:
         """Feed an X event; returns True when it triggered a binding."""
         if ev.type != X.KeyPress:
             return False
+        self.pressed += 1
         entry = self.by_keycode.get(int(ev.detail))
         if entry is None:
             return False
         mods, action = entry
         state = int(ev.state) & ~_IGNORED
         if state != mods:
+            self.mismatched += 1
             return False
+        self.triggered += 1
         self.on_action(action)
         return True
 
