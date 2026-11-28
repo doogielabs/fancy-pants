@@ -180,6 +180,17 @@ def desktop_entry(launcher: str | None = None) -> str:
                              app_name=APP_NAME)
 
 
+def autostart_entry(launcher: str | None = None) -> str:
+    """The login entry as a string; same reason as :func:`desktop_entry`.
+
+    ``/etc/xdg/autostart`` in the package and ``~/.config/autostart`` from install()
+    want identical files with different ``Exec`` lines, and both are read by
+    cinnamon-session exactly the same way.
+    """
+    return AUTOSTART_ENTRY.format(launcher=launcher or APP_ID, app_id=APP_ID,
+                                  app_name=APP_NAME)
+
+
 def legacy_paths(home: "Path | str | None" = None) -> dict[str, Path]:
     """What the app installed under its previous name, so an upgrade can clear it.
 
@@ -253,10 +264,7 @@ def install(home: "Path | str | None" = None, *, autostart: bool = True,
         except OSError:
             pass
     if autostart:
-        wrote["autostart"] = _write(
-            dest["autostart"], AUTOSTART_ENTRY.format(launcher=launcher,
-                                                      app_id=APP_ID,
-                                                      app_name=APP_NAME))
+        wrote["autostart"] = _write(dest["autostart"], autostart_entry(launcher))
     _refresh_caches(home)
     # Retire whatever the old name installed, or login runs this app twice.
     remove_legacy(home)

@@ -105,10 +105,53 @@ all because the first holds them. The lock is an `flock` on
 daemon is killed, so a crash can never leave the app unstartable. That directory
 also holds `status.json`, the daemon's report on its own shortcuts.
 
-If you would rather have it as a real package, `pyproject.toml` is there:
-`pip install --user .` provides the same `fancy-pants` command (GTK still comes
-from the distribution - it must, or it would not be the same GTK your desktop is
-running).
+### Debian package
+
+`pip install --user .` does not work on Linux Mint 22 or Ubuntu 24.04. Both ship the
+`EXTERNALLY-MANAGED` marker, so pip refuses to touch your user site-packages at all —
+and a venv would not rescue it either, because this app deliberately uses the
+distribution's GTK 3, GI bindings and pycairo rather than a second GObject stack
+downloaded from PyPI. Everything it needs is already in apt, so the supported way to
+install it machine-wide is a package:
+
+```bash
+./tools/make_deb.py                          # -> dist/fancy-pants_0.5.0_all.deb
+sudo apt install ./dist/fancy-pants_0.5.0_all.deb
+```
+
+The build unpacks its own artifact and checks it before telling you it succeeded: the
+dependency list, every installed path, all nine icon sizes, `desktop-file-validate` on
+both `.desktop` files, and the packaged launcher actually run from an unpacked tree
+with no checkout in sight. That is where packaging bugs live — a file staged one
+directory too shallow installs fine on the build machine and does nothing on yours.
+
+| Path | What it is |
+| --- | --- |
+| `/usr/lib/python3/dist-packages/fancypants/` | the module, importable by the system Python |
+| `/usr/bin/fancy-pants` | the command |
+| `/usr/share/applications/fancy-pants.desktop` | menu entry, opens the editor |
+| `/usr/share/icons/hicolor/<N>x<N>/apps/` | the icon set |
+| `/etc/xdg/autostart/fancy-pants.desktop` | starts the daemon at login, for every user |
+| `/usr/share/doc/fancy-pants/copyright` | MIT in machine-readable DEP-5 form |
+
+Depends are `python3 (>= 3.10)`, `python3-xlib`, `python3-gi`, `gir1.2-gtk-3.0` and
+`python3-cairo` — all in the Linux Mint archive, so apt resolves them and nothing is
+compiled.
+
+The package **never starts the daemon from a maintainer script**: that runs as root,
+frequently inside a chroot or a build sandbox, with no display to attach to. It starts
+at your next login, or right now with `fancy-pants run &`. Turning it off for one user
+is the Startup Applications panel, not `apt remove`.
+
+Two things worth knowing before you install it over a checkout. There is no apt
+repository and no auto-update — a new release means downloading the new `.deb`. And the
+checkout's shim in `~/.local/bin` comes *before* `/usr/bin` on PATH, so your shell, the
+menu and autostart would all keep running the checkout after the package is installed.
+`fancy-pants status` now says which copy is live and names the other one; deleting the
+shim is the fix.
+
+Removing the package leaves `~/.config/fancy-pants` where it is. Layouts someone drew
+are not the packager's to delete.
 
 ## Using it
 
@@ -461,6 +504,7 @@ tools/
   trace_drag.py        what a gesture really moves - button, moves, new windows
   probe_events.py      raw X structure events for move / restack / map
   make_icons.py        regenerate icons/ from the source artwork (needs Pillow)
+  make_deb.py          build dist/fancy-pants_<version>_all.deb and verify it
 docs/platform-notes.md   everything learned about Muffin's quirks
 ```
 

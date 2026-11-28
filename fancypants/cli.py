@@ -26,6 +26,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Callable
 
 from Xlib import Xatom
@@ -793,6 +794,41 @@ def _stop(_args) -> int:
     return 1
 
 
+def _copy_report() -> list[str]:
+    """Which copy of the app is running, and whether a second one shadows it.
+
+    Two installs are easy to accumulate: a checkout's ``install`` writes a shim into
+    ``~/.local/bin``, and that directory precedes ``/usr/bin`` on every PATH I have
+    ever seen. So someone who installs the .deb over a checkout keeps running the
+    checkout - including at login, because autostart resolves ``fancy-pants`` through
+    PATH too - and concludes the upgrade did nothing. Naming both copies is most of
+    the fix; the other half is one command.
+    """
+    import shutil
+
+    here = Path(__file__).resolve().parent
+    packaged = Path("/usr/lib/python3/dist-packages/fancypants").resolve()
+    running_packaged = here == packaged
+    lines = [f"this copy     {'packaged (/usr/lib/python3/dist-packages)' if running_packaged else f'checkout ({here.parent})'}"]
+
+    shim = Path.home() / ".local" / "bin" / APP_ID
+    system = Path("/usr/bin") / APP_ID
+    if running_packaged and shim.exists():
+        lines.append(f"              note: {shim} exists and comes first on PATH, so a")
+        lines.append("              shell, the menu and autostart may still run that")
+        lines.append("              checkout. Remove it with `python3 -m fancypants "
+                     "install --remove`")
+        lines.append("              from the checkout, or delete the file.")
+    if not running_packaged and system.exists():
+        found = shutil.which(APP_ID)
+        if found and Path(found).resolve() != system.resolve():
+            lines.append(f"              note: the .deb is installed at {system}, but "
+                         f"`{APP_ID}`")
+            lines.append(f"              resolves to {found}. Delete that shim to use "
+                         "the packaged copy.")
+    return lines
+
+
 def _status(args) -> int:
     cfg = Config.load()
     _print_monitors(cfg)
@@ -838,6 +874,8 @@ def _status(args) -> int:
               " raise the windows stacked in one zone)")
     else:
         print("stack cycle   off (a window hidden beneath another stays unreachable)")
+    for line in _copy_report():
+        print(line)
     return 0
 
 
