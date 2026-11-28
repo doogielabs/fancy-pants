@@ -21,6 +21,9 @@ what moved, when, and who owned it - the facts the detector's rules are built on
     ./tools/trace_drag.py                 # 30 seconds
     ./tools/trace_drag.py --seconds 60    # longer
     ./tools/trace_drag.py --all           # every configure, not only real moves
+
+This answers "what did X actually deliver". For "what did the detector make of it",
+which is the question when no zones appeared, use ``tools/diagnose_drag.py``.
 """
 
 from __future__ import annotations
