@@ -203,7 +203,9 @@ def stage_tree(root: Path) -> list[Path]:
     # the target with whichever one the user actually has.
     for path in sorted((ROOT / "fancypants").rglob("*.py")):
         rel = path.relative_to(ROOT)
-        put(f"usr/lib/python3/dist-packages/{rel}", path)
+        # mode forced, not copied: a script promoted to a module keeps its exec bit in
+        # git otherwise, and dist-packages is not where an executable file belongs.
+        put(f"usr/lib/python3/dist-packages/{rel}", path, mode=0o644)
 
     for icon in sorted((ROOT / "icons" / "hicolor").rglob("*.png")):
         # rel already begins with "hicolor/", so the prefix stops at share/icons.
@@ -250,6 +252,25 @@ def control_text(installed_kb: int) -> str:
             f"Depends: {DEPENDS}\n")
 
 
+def manifest_lines(root: Path) -> list[str]:
+    """Every file the package installs, as dpkg -L will report it.
+
+    Written beside the artifact so an install test can diff what dpkg claims to own
+    against what was staged, instead of hard-coding a module list that silently rots
+    the day a file is renamed. A hand-written list once demanded daemon.py, a module
+    this project has never had, and the test failed on the list rather than the package.
+    """
+    prefix = "/"
+    return sorted(str(prefix / p.relative_to(root))
+                  for p in root.rglob("*") if p.is_file() and "DEBIAN" not in p.parts)
+
+
+def write_manifest(root: Path, deb: Path) -> Path:
+    path = deb.with_suffix(".paths")
+    path.write_text("\n".join(manifest_lines(root)) + "\n")
+    return path
+
+
 def build(out_dir: Path) -> Path:
     staging = Path(tempfile.mkdtemp(prefix="fz-deb-")) / "root"
     staging.mkdir(parents=True)
@@ -275,6 +296,9 @@ def build(out_dir: Path) -> Path:
             capture_output=True, text=True, timeout=300)
         if proc.returncode:
             sys.exit(f"dpkg-deb failed:\n{proc.stdout}\n{proc.stderr}")
+        # while the staging tree is still here, so the artifact and its file list are
+        # two views of one build rather than two chances to disagree
+        write_manifest(staging, deb)
         return deb
     finally:
         shutil.rmtree(staging.parent, ignore_errors=True)
@@ -332,6 +356,14 @@ def verify(deb: Path) -> int:
     missing = [p for p in need if p not in listed]
     ok("every expected file is in the archive at its exact path", not missing,
          f"{len(need)} files" if not missing else f"missing {missing[:4]}")
+
+    manifest = deb.with_suffix(".paths")
+    if manifest.is_file():
+        want = {ln for ln in manifest.read_text().split() if ln}
+        got = {f"/{p}" for p in listed}
+        ok("the .paths manifest agrees with the archive", want == got,
+           f"{len(want)} files" if want == got
+           else f"manifest extra {sorted(want - got)[:3]} / archive extra {sorted(got - want)[:3]}")
 
     # Where a package may put files, and nothing else: catches a staging path that
     # drifted by one directory, which installs cleanly and does nothing.

@@ -35,16 +35,29 @@ python3 -c "import fancypants; print('imported from', fancypants.__file__); asse
 python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk; print('GTK', Gtk.get_major_version(), Gtk.get_minor_version())"
 
 echo "== every path dpkg owns, exactly =="
+# The .paths manifest was written from the staging tree at build time; dpkg -L is what
+# this machine ended up with. Comparing them catches a file that was staged, listed, and
+# then landed somewhere else - which no amount of reading the archive would show.
 dpkg -L fancy-pants | sort > /tmp/owned
-for size in 16x16 24x24 32x32 48x48 64x64 96x96 128x128 256x256 512x512; do
-    grep -qx "/usr/share/icons/hicolor/${size}/apps/fancy-pants.png" /tmp/owned
-done
-for mod in cli config daemon editor geometry overlay installer xwin; do
-    grep -qx "/usr/lib/python3/dist-packages/fancypants/${mod}.py" /tmp/owned
-done
-grep -qx /usr/bin/fancy-pants /tmp/owned
-grep -qx /usr/share/applications/fancy-pants.desktop /tmp/owned
-grep -qx /etc/xdg/autostart/fancy-pants.desktop /tmp/owned
+sort /pkg/fancy-pants_*.paths > /tmp/want
+missing=0
+while read -r f; do
+    grep -qxF "$f" /tmp/owned || { echo "dpkg does not own $f"; missing=1; }
+done < /tmp/want
+test "$missing" = 0
+# and nothing extra: every regular file the package owns is one we meant to install.
+# (dpkg -L also lists directories it created, so those are filtered out.)
+dpkg -L fancy-pants | while read -r f; do test -f "$f" && echo "$f"; done | sort > /tmp/files
+test ! -s "$(comm -13 /tmp/want /tmp/files | tee /tmp/extra)" || {
+    echo "the package owns files nobody staged:"; cat /tmp/extra; exit 1; }
+wc -l < /tmp/want | xargs echo "installed files:"
+
+# A few paths by hand, so the manifest cannot quietly become the only opinion.
+grep -qxF /usr/bin/fancy-pants /tmp/owned
+grep -qxF /usr/share/applications/fancy-pants.desktop /tmp/owned
+grep -qxF /etc/xdg/autostart/fancy-pants.desktop /tmp/owned
+grep -qxF /usr/share/icons/hicolor/48x48/apps/fancy-pants.png /tmp/owned
+grep -qxF /usr/lib/python3/dist-packages/fancypants/diagnose.py /tmp/owned
 test "$(ls /usr/share/icons/hicolor/*/apps/fancy-pants.png | wc -l)" = 9
 
 echo "== nothing staged one directory too deep =="
@@ -70,6 +83,10 @@ grep -E '^Exec=' /etc/xdg/autostart/fancy-pants.desktop
 echo "== the CLI runs headless, which is how a user diagnoses a broken session =="
 fancy-pants status | head -5 || true
 fancy-pants monitors --json | python3 -c "import json,sys; json.load(sys.stdin)" || true
+# The per-press drag tracer moved out of tools/ into the package for exactly this user:
+# someone who installed a .deb has no checkout to go find a script in.
+fancy-pants --help | tr ',' '\n' | grep -qE '^[[:space:]]*diagnose-drag$'
+fancy-pants diagnose-drag --help | grep -q -- '--seconds'
 
 echo "== removing the package keeps user config and leaves no dangling files =="
 mkdir -p /root/.config/fancy-pants && echo '{}' > /root/.config/fancy-pants/config.json
