@@ -16,7 +16,10 @@ set -eux
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends file >/dev/null
+# desktop-file-utils is not a dependency of the package - it is a dependency of this
+# test. Without it the `desktop-file-validate` line below prints "command not found" and
+# the `|| true` swallows it, so both .desktop files go unchecked on the target.
+apt-get install -y -qq --no-install-recommends file desktop-file-utils >/dev/null
 
 # Deliberately NOT pre-installing python3-gi / gir1.2-gtk-3.0 / python3-cairo: if the
 # Depends line is wrong, or names a package that does not exist in the archive, this is
@@ -76,7 +79,11 @@ zcat /usr/share/doc/fancy-pants/changelog.Debian.gz | head -3
 dpkg -s fancy-pants | grep -E "^(Package|Version|Depends|Maintainer|Description):" | cut -c1-90
 
 echo "== desktop entries are valid on the target too =="
-desktop-file-validate /usr/share/applications/fancy-pants.desktop || true
+desktop-file-validate /usr/share/applications/fancy-pants.desktop \
+    || { echo "the menu entry does not validate on a real install"; exit 1; }
+desktop-file-validate /etc/xdg/autostart/fancy-pants.desktop \
+    || { echo "the autostart entry does not validate on a real install"; exit 1; }
+echo "both .desktop files validate"
 grep -E '^(Exec|StartupWMClass)=' /usr/share/applications/fancy-pants.desktop
 grep -E '^Exec=' /etc/xdg/autostart/fancy-pants.desktop
 
