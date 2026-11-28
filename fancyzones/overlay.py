@@ -154,11 +154,14 @@ class ZoneOverlay(Gtk.Window):
 
     # ------------------------------------------------------------------ state
     def present_zones(self, zones: list[Rect], highlight: int | None,
-                      label: str = "", span: tuple[int, int] | None = None) -> None:
+                      label: str = "", span: tuple[int, int] | None = None,
+                      swap: bool = False) -> None:
         self.zones = zones
         self.highlight = highlight
         #: Two indices when the pointer is on their shared border.
         self.span = span
+        #: Releasing now would swap with the zone's occupant, not stack on it.
+        self.swap = swap
         self.window_title_hint = label
         if not self.get_visible():
             self._map_unmanaged()
@@ -223,9 +226,58 @@ class ZoneOverlay(Gtk.Window):
         if self.span is not None:
             self._draw_span_outline(cr, g)
 
+        if self.swap:
+            self._draw_swap_hint(cr, g)
+
         if self.window_title_hint and focused:
             self._draw_caption(cr, g)
         return False
+
+    def _target_rect(self, g: Rect) -> Rect | None:
+        """The area a release would fill, in overlay-local coordinates."""
+        picked = []
+        if self.span is not None:
+            picked = [self.zones[i] for i in self.span if 0 <= i < len(self.zones)]
+        elif self.highlight is not None and 0 <= self.highlight < len(self.zones):
+            picked = [self.zones[self.highlight]]
+        if not picked:
+            return None
+        u = bounding_box(picked)
+        return Rect(u.x - g.x, u.y - g.y, u.w, u.h)
+
+    def _draw_swap_hint(self, cr, g: Rect) -> None:
+        """Mark that the drop exchanges windows rather than stacking them.
+
+        Amber, and deliberately loud: swapping moves a window the user is *not*
+        holding, so it must never be a surprise after the button is released.
+        """
+        r = self._target_rect(g)
+        if r is None:
+            return
+        amber = _rgb(self.colors.get("swap", "#f0b45e"))
+
+        _rounded_rect(cr, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 16.0)
+        cr.set_line_width(5.0)
+        cr.set_dash([14, 9])
+        cr.set_source_rgba(amber[0], amber[1], amber[2], 0.95)
+        cr.stroke()
+        cr.set_dash([])
+
+        box = 54
+        cx, cy = r.x + r.w - box / 2 - 14, r.y + box / 2 + 14
+        _rounded_rect(cr, cx - box / 2, cy - box / 2, box, box, box / 4)
+        cr.set_source_rgba(amber[0], amber[1], amber[2], 0.95)
+        cr.fill()
+        layout = PangoCairo.create_layout(cr)
+        layout.set_text("\u21c4", -1)          # ⇄
+        desc = Pango.FontDescription()
+        desc.set_weight(Pango.Weight.BOLD)
+        desc.set_absolute_size((box * 0.56) * Pango.SCALE)
+        layout.set_font_description(desc)
+        _ink, logical = layout.get_pixel_extents()
+        cr.set_source_rgb(0.12, 0.08, 0.02)
+        cr.move_to(cx - logical.width / 2, cy - logical.height / 2)
+        PangoCairo.show_layout(cr, layout)
 
     def _draw_span_outline(self, cr, g: Rect) -> None:
         """Outline the merged area so 'this drop takes both zones' is obvious."""
@@ -315,13 +367,14 @@ class OverlaySet:
         return ov
 
     def show(self, monitor: Monitor, zones: list[Rect], highlight: int | None,
-             label: str = "", span: tuple[int, int] | None = None) -> None:
+             label: str = "", span: tuple[int, int] | None = None,
+             swap: bool = False) -> None:
         if self.active_key and self.active_key != monitor.key:
             self.hide_all()
         self.active_key = monitor.key
         ov = self.get(monitor)
         if ov is not None:
-            ov.present_zones(zones, highlight, label, span)
+            ov.present_zones(zones, highlight, label, span, swap)
 
     def hide_all(self) -> None:
         for ov in self.overlays.values():

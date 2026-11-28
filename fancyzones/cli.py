@@ -8,6 +8,7 @@
     fancy-zones snap [N]       snap the focused window into zone N (default 1)
     fancy-zones probe          live drag detector, for diagnosing detection
     fancy-zones doctor         environment sanity check
+    fancy-zones set KEY VALUE  change one setting (no value prints it)
     fancy-zones wm-tile off    stop the WM tiling edge drops itself
     fancy-zones editor         graphical layout editor
     fancy-zones autostart ...  install/remove the login autostart entry
@@ -253,6 +254,62 @@ def _gsettings_set(schema: str, key: str, value: str) -> tuple[bool, str]:
     return out.returncode == 0, (out.stderr or "").strip()
 
 
+def cmd_set(args) -> int:
+    """Change one scalar setting, or print it when no value is given.
+
+    The value is coerced to the type already stored there and then pushed back
+    through ``Settings.from_json``, so the same clamping the daemon applies at
+    startup guards this path too - a typo lands on the default instead of
+    disabling spanning or inverting the gap.
+    """
+    from .config import Settings
+
+    cfg = Config.load()
+    current = getattr(cfg.settings, args.key, None) if args.key else None
+    known = {k: v for k, v in vars(cfg.settings).items()
+             if not isinstance(v, (dict, list))}
+    if not args.key:
+        for key, val in sorted(known.items()):
+            print(f"{key:20s} {val!r}")
+        return 0
+    if args.key not in known:
+        print(f"unknown setting {args.key!r}. Known settings:", file=sys.stderr)
+        for key in sorted(known):
+            print(f"  {key}", file=sys.stderr)
+        return 2
+    if args.value is None:
+        print(f"{args.key} = {current!r}")
+        return 0
+
+    value = args.value.strip()
+    was = current
+    try:
+        if isinstance(was, bool):
+            if value.lower() not in ("true", "false", "on", "off", "yes", "no"):
+                raise ValueError("use true or false")
+            value = value.lower() in ("true", "on", "yes")
+        elif isinstance(was, int):
+            value = int(value)
+        elif not isinstance(was, str):
+            raise ValueError(f"cannot set a {type(was).__name__} this way")
+    except ValueError as exc:
+        print(f"{args.key}: {exc}", file=sys.stderr)
+        return 2
+
+    setattr(cfg.settings, args.key, value)
+    cfg.settings = Settings.from_json(cfg.settings.to_json())
+    path = cfg.save()
+    got = getattr(cfg.settings, args.key)
+    note = "" if got == value else f"  (clamped from {value!r})"
+    print(f"{args.key}: {was!r} -> {got!r}{note}")
+    if args.key in ("gap", "margin"):
+        # Layouts carry their own gap/margin, which win over these defaults.
+        print("note: each layout keeps its own gap/margin - change those in the "
+              "editor; this only sets the default for new layouts")
+    print("saved; a running daemon picks this up within two seconds")
+    return 0
+
+
 def cmd_wm_tile(args) -> int:
     """Turn the WM's own edge tiling off (or back on).
 
@@ -406,6 +463,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=lambda a: print(config_path()) or 0)
 
     sp = sub.add_parser(
+        "set", help="change one setting, e.g. 'set swap_on_drop always'"
+    )
+    sp.add_argument("key", nargs="?")
+    sp.add_argument("value", nargs="?")
+    sp.set_defaults(func=cmd_set)
+
+    sp = sub.add_parser(
         "wm-tile", help="stop the WM tiling drops itself (it fights zone drops)"
     )
     sp.add_argument("action", choices=["status", "off", "on"], nargs="?",
@@ -441,7 +505,16 @@ def _status(args) -> int:
           if s.trigger != "none" else "\ntrigger       always on drag")
     print(f"overlay       {'on' if s.show_overlay_on_drag else 'off'}"
           f", numbers={'on' if s.show_zone_numbers else 'off'}")
-    print(f"swap on drop  {'yes' if s.swap_on_drop else 'no'}")
+    mode = s.swap_on_drop
+    note = {
+        "overlap": " - dropping on an occupied zone stacks them",
+        "modifier": f" - hold {s.swap_modifier.upper()} at the moment of release",
+        "always": " - always exchange the two windows",
+    }.get(mode, "")
+    print(f"swap on drop  {mode}{note}")
+    if mode == "modifier" and s.swap_modifier == s.trigger:
+        print("                warning: same key as the drag trigger,"
+              " so every zone drop swaps")
     print(f"span borders  {'yes' if s.zone_spanning else 'no'}"
           f"{f', within {s.span_tolerance_px}px of the line' if s.zone_spanning else ''}")
     print(f"hotkeys       {'on' if s.enable_hotkeys else 'off'} "

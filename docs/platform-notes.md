@@ -3,7 +3,9 @@
 Hard-won behaviour of this stack, recorded so nobody re-derives it (or crashes
 the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3.
 
-## Never do this* **Do not map or destroy the Composite overlay window**
+## Never do this
+
+* **Do not map or destroy the Composite overlay window**
   (`XCompositeGetOverlayWindow`). It belongs to the compositor. A probe that
   mapped it and then destroyed it took Cinnamon down with it:
 
@@ -67,6 +69,31 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   - the result depends on who wrote last, which looks like "corner drops come out
   half-placed". Turn it off (`fancy-zones wm-tile off`); the tell-tale is a window
   sitting at the raw work-area edge (x=2160) rather than the zone inset (x=2164).
+* **Several windows may legitimately occupy one zone** - stacked, whichever is
+  focused on top. A swap therefore needs an *unambiguous* occupant: with two or
+  more claiming the zone, `window_in_zones()` returns nothing rather than picking
+  the first match in placement-dict order. Doing that was a real bug - it decided
+  which window got yanked out by hash order, so the user watched an untouched
+  window fly to the drop's origin "occasionally", with nothing on screen to say why.
+* **A setting that changes type keeps behaving like the old one.** `swap_on_drop`
+  went from `bool` to `"overlap" | "alt" | "always"`, and every drop still swapped,
+  because `if not cfg.settings.swap_on_drop` is false for the *string* `"overlap"`.
+  Two rules follow: migrate old JSON in `Settings.from_json` (a stored `true` means
+  `"always"`), and translate mode -> do-or-don't in exactly one place per caller -
+  `Engine.swap_wanted(drag)` for drops, `snap_zones(swap=None)` resolving to
+  `"always"` only for keyboard paths, which have no modifier state to consult.
+* **Read modifiers on every motion tick, not at release.** During a drag Muffin
+  holds an active pointer grab, so the ButtonRelease never reaches us; the state
+  that decides stack-vs-swap is the mask from the last `QueryPointer` before the
+  button went up (`Watcher.tick` -> `Drag.mods`, judged by `Engine.swap_wanted`).
+* Which key means "swap" is `settings.swap_modifier`, not a constant. Alt was the
+  obvious choice and a poor default *on this desktop*: Cinnamon's
+  `mouse-button-modifier` is `<Alt>`, so Alt+button already drives the WM's own
+  move gesture. It also must not equal `settings.trigger`, or holding the trigger
+  to show zones would swap on every drop (`status` warns when they collide).
+* Because a swap moves a window the user is *not* holding, the decision is shown
+  before release: the overlay draws an amber dashed outline and a `⇄` badge over
+  the target whenever releasing right now would exchange windows.
 
 ## Geometry
 

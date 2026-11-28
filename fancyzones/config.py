@@ -86,8 +86,17 @@ TRIGGERS = ("shift", "ctrl", "alt", "super", "none")
 class Settings:
     trigger: str = "shift"            # see TRIGGERS
     show_overlay_on_drag: bool = True
-    #: Swap two zoned windows when one is dropped on the other's zone.
-    swap_on_drop: bool = True
+    #: What dropping onto an occupied zone does.
+    #:   "overlap"  - both windows fill the zone; the focused one is on top.
+    #:   "modifier" - overlap normally, swap while ``swap_modifier`` is held at
+    #:                the moment of release.
+    #:   "always"   - always exchange the two windows (FancyZones' behaviour).
+    swap_on_drop: str = "modifier"
+    #: Modifier that turns a drop into a swap when ``swap_on_drop`` is "modifier".
+    #: Not Alt: Cinnamon ships ``mouse-button-modifier`` as ``<Alt>``, so Alt+button
+    #: is already the WM's move gesture. Must differ from ``trigger`` to mean
+    #: anything - if they match, showing the zones would swap on every drop.
+    swap_modifier: str = "ctrl"
     #: Snap the focused window with keyboard hotkeys (Super+Alt+<n>).
     enable_hotkeys: bool = True
     show_zone_numbers: bool = True
@@ -118,6 +127,8 @@ class Settings:
             "fill": "#1b2a33",
             "stroke": "#7ef0e4",
             "label": "#08151a",
+            #: drawn when a drop would swap with the zone's occupant
+            "swap": "#f0b45e",
             "backdrop_alpha": 0.18,
             "fill_alpha": 0.42,
             "active_fill_alpha": 0.62,
@@ -139,6 +150,7 @@ class Settings:
             "trigger": self.trigger,
             "show_overlay_on_drag": self.show_overlay_on_drag,
             "swap_on_drop": self.swap_on_drop,
+            "swap_modifier": self.swap_modifier,
             "enable_hotkeys": self.enable_hotkeys,
             "show_zone_numbers": self.show_zone_numbers,
             "dim_others": self.dim_others,
@@ -178,6 +190,16 @@ class Settings:
             s.span_tolerance_px = 26
         if s.edge_gap not in ("half", "full"):
             s.edge_gap = "full"
+        # Older configs stored a plain true/false for swapping; one intermediate
+        # build named the modifier mode after the only modifier it supported.
+        if isinstance(s.swap_on_drop, bool):
+            s.swap_on_drop = "always" if s.swap_on_drop else "overlap"
+        if s.swap_on_drop == "alt":
+            s.swap_on_drop = "modifier"
+        if s.swap_on_drop not in ("overlap", "modifier", "always"):
+            s.swap_on_drop = "modifier"
+        if s.swap_modifier not in ("shift", "ctrl", "alt", "super"):
+            s.swap_modifier = "ctrl"
         return s
 
 

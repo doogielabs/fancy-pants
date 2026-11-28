@@ -51,6 +51,10 @@ class Drag:
     highlight: int | None = None
     #: Two zone indices when the pointer sits on the border between them.
     span: tuple[int, int] | None = None
+    #: Modifier mask from the last tick. The WM owns the pointer for the whole
+    #: drag, so the ButtonRelease never reaches us; whatever was held at the last
+    #: motion is what the drop is judged on - stack, or swap with the occupant.
+    mods: int = 0
     started: float = field(default_factory=time.monotonic)
 
     @property
@@ -143,6 +147,9 @@ class DragWatcher:
         # Drag in progress.
         drag = self.drag
         drag.pointer = (px, py)
+        # Recorded every tick, including the one where the button goes up, so a
+        # drop reads the modifier state as it actually was at release.
+        drag.mods = mask
         if not button_down:
             zone = drag.highlight
             if zone is None and drag.span is not None:

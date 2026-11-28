@@ -72,8 +72,36 @@ python3 -m fancyzones autostart remove
 
 Hold **Shift** and start dragging any window: the display lights up with your
 zones, the one under the cursor highlights, and releasing drops the window into
-it. Releasing outside every zone leaves the window where you put it. Drop a
-zoned window onto another zoned window's zone and they swap.
+it. Releasing outside every zone leaves the window where you put it.
+
+**Several windows can share one zone.** Dropping onto an occupied zone normally
+just stacks the two: both fill the zone and whichever is focused is on top, which
+is what you want in a small tile you use for two things at once. To *exchange*
+them instead, hold **Ctrl (or whatever `swap_modifier` says) at the moment you
+release** - the target gets an amber dashed outline and a ⇄ badge while you hover,
+so a swap is never a surprise after the fact. `settings.swap_on_drop` picks the rule:
+
+| Value | Behaviour |
+| --- | --- |
+| `"modifier"` (default) | stack; swap while `swap_modifier` is held at release |
+| `"overlap"` | always stack, never swap |
+| `"always"` | always exchange the two windows (FancyZones' behaviour) |
+
+`swap_modifier` is `"shift"`, `"ctrl"`, `"alt"` or `"super"`. Alt is Cinnamon's
+window-move button modifier out of the box, so Ctrl is the default here; don't set
+it to the same key as `trigger`, or showing the zones would swap on every drop.
+
+A zone holding two or more stacked windows is never swapped: choosing one of them
+to move would be arbitrary, which is exactly what made swapping feel random.
+
+Change any of this without a text editor - the running daemon picks it up within
+two seconds:
+
+```bash
+python3 -m fancyzones set                      # list every setting
+python3 -m fancyzones set swap_on_drop always
+python3 -m fancyzones set span_tolerance_px 40
+```
 
 **Drop on the line between two zones and the window takes both.** While you hover
 within 26 px of a shared edge, both zones light up with a thick outline around the
@@ -136,7 +164,7 @@ python3 -m fancyzones status
   "settings": {
     "trigger": "shift", "gap": 8, "show_overlay_on_drag": true,
     "zone_spanning": true, "span_tolerance_px": 26,
-    "fill_cell_sized": true, "edge_gap": "full"
+    "fill_cell_sized": true, "edge_gap": "full", "swap_on_drop": "alt"
   },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {
@@ -184,10 +212,11 @@ python3 -m fancyzones probe     # live detector output; press q to quit
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
-`span`. The first two never touch the pointer and only move windows they create.
-`drag`, `swap` and `span` drive a real drag with the XTEST extension, so they
-**take over your mouse** for a couple of seconds; `keyboard` moves whatever window
-is focused. None of them ever move a window they did not create.
+`stack`, `span`. `math`, `placement` and `stack` never touch the pointer and only
+move windows they create. `drag`, `swap` and `span` drive a real drag with the
+XTEST extension, so they **take over your mouse** for a couple of seconds;
+`keyboard` moves whatever window is focused. None of them ever move a window they
+did not create.
 
 ## How it works
 

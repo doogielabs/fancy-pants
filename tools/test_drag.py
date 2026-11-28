@@ -28,6 +28,7 @@ import argparse
 import os
 import sys
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -393,6 +394,8 @@ def test_swap(h: Harness, r: Results) -> None:
     if len(zones) < 2:
         r.fail("swap", f"layout on {mon.name} has fewer than 2 zones")
         return
+    saved = h.cfg.settings.swap_on_drop
+    h.cfg.settings.swap_on_drop = "always"     # this scenario is about swapping
     a = h.make_window(Rect(mon.work.x + 100, mon.work.y + 100, 800, 500), "fz-swap-a")
     b = h.make_window(Rect(mon.work.x + 300, mon.work.y + 300, 800, 500), "fz-swap-b")
     h.settle(0.2)
@@ -442,6 +445,70 @@ def test_swap(h: Harness, r: Results) -> None:
         h.matches(rb, zones[0]),
         f"got={rb and rb.as_tuple()} want={zones[0].as_tuple()}",
     )
+    h.cfg.settings.swap_on_drop = saved
+    h.destroy_windows()
+
+
+def test_stack(h: Harness, r: Results) -> None:
+    """Two windows in one zone is a normal arrangement, not something to undo."""
+    print("stack: occupied zones overlap unless a swap was asked for")
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    if len(zones) < 3:
+        r.fail("stack", f"layout on {mon.name} has fewer than 3 zones")
+        return
+    a = h.make_window(Rect(mon.work.x + 60, mon.work.y + 60, 800, 500), "fz-stack-a")
+    b = h.make_window(Rect(mon.work.x + 90, mon.work.y + 90, 800, 500), "fz-stack-b")
+    c = h.make_window(Rect(mon.work.x + 120, mon.work.y + 120, 800, 500), "fz-stack-c")
+    saved = h.cfg.settings.swap_on_drop
+    saved_mod = h.cfg.settings.swap_modifier
+
+    # One occupant: an explicit swap still exchanges them.
+    h.cfg.settings.swap_on_drop = "always"
+    h.engine.placements.clear()
+    h.engine.snap(a, mon, 0)
+    h.engine.snap(b, mon, 1)
+    h.engine.snap(a, mon, 1)
+    r.check("mode 'always' exchanges the two windows",
+            h.matches(h.rect_of(a), zones[1]) and h.matches(h.rect_of(b), zones[0]),
+            f"a={h.rect_of(a) and h.rect_of(a).as_tuple()} "
+            f"b={h.rect_of(b) and h.rect_of(b).as_tuple()}")
+
+    # Overlap mode: the occupant is left alone and both fill the zone.
+    h.cfg.settings.swap_on_drop = "overlap"
+    h.engine.placements.clear()
+    h.engine.snap(a, mon, 0)
+    h.engine.snap(b, mon, 1)
+    h.engine.snap(a, mon, 1)
+    r.check("mode 'overlap' leaves the occupant exactly where it was",
+            h.matches(h.rect_of(b), zones[1]),
+            f"b={h.rect_of(b) and h.rect_of(b).as_tuple()} want={zones[1].as_tuple()}")
+    r.check("mode 'overlap' puts the dropped window in the same zone",
+            h.matches(h.rect_of(a), zones[1]),
+            f"a={h.rect_of(a) and h.rect_of(a).as_tuple()}")
+
+    # Two windows now claim zone 2. Choosing one to swap with is arbitrary, so
+    # nothing may be moved - this is what used to look random.
+    h.cfg.settings.swap_on_drop = "always"
+    h.engine.snap(c, mon, 1)
+    r.check("a zone holding stacked windows is never swapped",
+            h.matches(h.rect_of(a), zones[1]) and h.matches(h.rect_of(b), zones[1])
+            and h.matches(h.rect_of(c), zones[1]),
+            f"a={h.rect_of(a) and h.rect_of(a).as_tuple()} "
+            f"b={h.rect_of(b) and h.rect_of(b).as_tuple()} "
+            f"c={h.rect_of(c) and h.rect_of(c).as_tuple()}")
+
+    # The modifier mode reads the mask recorded on the last pointer tick.
+    h.cfg.settings.swap_on_drop = "modifier"
+    h.cfg.settings.swap_modifier = "ctrl"
+    r.check("mode 'modifier' swaps only while the configured key is held",
+            h.engine.swap_wanted(types.SimpleNamespace(mods=X.ControlMask))
+            and not h.engine.swap_wanted(types.SimpleNamespace(mods=0)))
+    r.check("some other modifier does not trigger a swap",
+            not h.engine.swap_wanted(types.SimpleNamespace(mods=X.Mod1Mask)))
+
+    h.cfg.settings.swap_on_drop = saved
+    h.cfg.settings.swap_modifier = saved_mod
     h.destroy_windows()
 
 
@@ -676,6 +743,7 @@ SCENARIOS = {
     "keyboard": test_keyboard,
     "drag": test_drag,
     "swap": test_swap,
+    "stack": test_stack,
     "span": test_span,
 }
 

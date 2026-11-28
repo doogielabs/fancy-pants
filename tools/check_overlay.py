@@ -191,6 +191,26 @@ def main() -> int:
         print(f"FAIL  input shape has {n} rectangle(s) - overlay would eat clicks")
         ok = False
 
+    # The swap hint has to reach the screen: it is the only warning that a window
+    # the user is *not* holding is about to move, so a draw that silently failed
+    # would be a correctness problem, not a cosmetic one.
+    pd = f"{tmp}/swap.png"
+    overlay.show(mon, [target], 0, "", swap=True)
+    pump(0.9)
+    screenshot(pd)
+    overlay.hide_all()
+    pump(0.3)
+    d = Image.open(pd).convert("RGB")
+    # Where _draw_swap_hint puts the badge: top-right corner of the target.
+    badge = Rect(target.right - 70, target.y + 12, 58, 58)
+    hint_ratio, hint_n = changed_ratio(c, c, d, sample_points(badge, step=4))
+    detail = f"{hint_ratio:.0%} of {hint_n} points over the badge"
+    if hint_ratio >= 0.3:
+        print(f"PASS  the swap hint is drawn while hovering        ({detail})")
+    else:
+        print(f"FAIL  swap hint not visible                        ({detail})")
+        ok = False
+
     overlay.destroy()
     print("\n" + ("OK" if ok else "problems found"))
     return 0 if ok else 1

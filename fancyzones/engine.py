@@ -20,7 +20,7 @@ from .display import Monitor, list_monitors, monitor_at
 from .geometry import Rect, bounding_box
 from .overlay import OverlaySet
 from .watcher import Drag, DragWatcher
-from .xwin import WindowInfo, XWin
+from .xwin import WindowInfo, XWin, modifier_mask_for
 
 log = logging.getLogger("fancy-zones")
 
@@ -211,7 +211,7 @@ class Engine:
         zones: list[Rect] | None = None,
         info: WindowInfo | None = None,
         remember: bool = True,
-        swap: bool = True,
+        swap: bool | None = None,
     ) -> bool:
         """Place a window into one zone, or into two merged by their border.
 
@@ -226,6 +226,12 @@ class Engine:
         if any(not (0 <= i < len(zones)) for i in indices):
             return False
         target = bounding_box([zones[i] for i in indices])
+        if swap is None:
+            # Nobody decided (keyboard snap, cycle, move-to-monitor). Only an
+            # explicit "always" swaps then: "alt" has no modifier state to read
+            # outside a drag, and treating the mode name as truthy is how windows
+            # started moving that nobody had touched.
+            swap = self.cfg.settings.swap_on_drop == "always"
         if self.cfg.settings.fill_cell_sized:
             # Cell-sized applications floor whatever they are handed; give them a
             # size that needs no rounding so the zone is actually covered.
@@ -241,8 +247,8 @@ class Engine:
         if self.xw.is_maximized(xid):
             self.xw.unmaximize(xid)
 
-        # Dropping onto an occupied zone swaps the two windows - except when we
-        # are only re-asserting a placement we already made.
+        # Exchange places with the zone's occupant when the caller asked for it -
+        # never while merely re-asserting a placement we already made.
         if swap:
             self._swap_if_needed(xid, monitor, indices, target)
 
@@ -286,9 +292,11 @@ class Engine:
 
     def _swap_if_needed(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
                         target: Rect) -> None:
-        """FancyZones behaviour: dropping onto an occupied zone swaps."""
-        if not self.cfg.settings.swap_on_drop:
-            return
+        """Exchange the dropped window with a lone occupant of the target zone.
+
+        Called only when the caller has already decided a swap is wanted (see
+        ``snap_zones``); this merely works out where each half goes.
+        """
         other = self.window_in_zones(monitor, indices, exclude=xid)
         if other is None:
             return
@@ -299,6 +307,11 @@ class Engine:
         if dest is None:
             return
         other_place = self.placements.get(other.xid)
+        log.info(
+            "swapping: %s leaves %s for the space %s came from %s",
+            (other.title or other.key)[:40], _zone_label(indices),
+            (info.key[:40] if info else "?"), dest.as_tuple(),
+        )
         self.watcher.note_self_move(other.frame)
         self.xw.move_resize(other.xid, dest)
         self.placements[other.xid] = Placement(
@@ -313,8 +326,17 @@ class Engine:
         self, monitor: Monitor, indices: tuple[int, ...],
         exclude: int | None = None
     ) -> WindowInfo | None:
-        """A different window currently parked in one of these zones."""
+        """A different window currently parked in one of these zones.
+
+        Deliberately returns nothing when *several* windows claim the zone. Two
+        windows sharing a zone is a legitimate arrangement - stacked, whichever
+        is focused on top - and picking one of them out because it happened to
+        come first in a dict made swaps look random. If it is ambiguous, do
+        nothing and let the drop simply overlap them, which is what stacking
+        means.
+        """
         zones = self.zones_px(monitor)
+        found: list[WindowInfo] = []
         for xid, place in self.placements.items():
             if xid == exclude or place.monitor_key != monitor.key:
                 continue
@@ -323,14 +345,20 @@ class Engine:
             info = self.xw.info(xid)
             if info is None:
                 continue
-            # Only swap when it still really sits there (not moved away by hand).
+            # Only count it when it still really sits there (not moved by hand).
             vis = info.visible
             for index in indices:
                 if not (0 <= index < len(zones)):
                     continue
                 zone = zones[index]
                 if abs(vis.x - zone.x) <= 60 and abs(vis.y - zone.y) <= 60:
-                    return info
+                    found.append(info)
+                    break
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            log.debug("zone %s holds %d stacked windows - not swapping any",
+                      _zone_label(tuple(indices)), len(found))
         return None
 
     def window_in_zone(
@@ -351,6 +379,35 @@ class Engine:
         return self.xw.move_resize(xid, place.restore_rect)
 
     # ---------------------------------------------------------- drag wiring
+    def swap_wanted(self, drag: Drag) -> bool:
+        """Would releasing right now swap with the zone's occupant?
+
+        Reads the modifier mask from the last pointer tick - the WM's grab means
+        the release itself is never seen - so this answers the question the
+        overlay is showing at the moment the button goes up.
+        """
+        s = self.cfg.settings
+        if s.swap_on_drop == "always":
+            return True
+        if s.swap_on_drop != "modifier":
+            return False
+        want = modifier_mask_for(s.swap_modifier)
+        return bool(want and drag.mods & want)
+
+    def _swap_preview(self, drag: Drag) -> bool:
+        """True when a release here would exchange windows instead of stacking.
+
+        Computed on every motion tick so the overlay can show it *before* the
+        user lets go - a swap that only becomes visible afterwards is the thing
+        that made this feature feel like it was moving windows behind their back.
+        """
+        if not self.swap_wanted(drag):
+            return False
+        indices = drag.target_zones
+        if not indices:
+            return False
+        return self.window_in_zones(drag.monitor, indices, exclude=drag.xid) is not None
+
     def _on_drag_start(self, drag: Drag) -> None:
         if not self.cfg.settings.show_overlay_on_drag:
             self.watcher.cancel()
@@ -360,13 +417,13 @@ class Engine:
             span=drag.span, window=drag.info.key,
         )
         self.overlay.show(drag.monitor, drag.zones, drag.highlight,
-                          drag.info.title, drag.span)
+                          drag.info.title, drag.span, self._swap_preview(drag))
 
     def _on_drag_update(self, drag: Drag) -> None:
         self.state.zone = drag.highlight
         self.state.span = drag.span
         self.overlay.show(drag.monitor, drag.zones, drag.highlight,
-                          drag.info.title, drag.span)
+                          drag.info.title, drag.span, self._swap_preview(drag))
 
     def _on_drag_end(self, drag: Drag, zone_index: int | None) -> None:
         self.overlay.hide_all()
@@ -388,14 +445,15 @@ class Engine:
         # window, then re-assert twice in case a late configure still lands.
         GLib.timeout_add(
             70,
-            lambda: self._apply_drop(drag.xid, mon, indices, drag.zones),
+            lambda: self._apply_drop(drag.xid, mon, indices, drag.zones,
+                                     self.swap_wanted(drag)),
         )
 
     def _apply_drop(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
-                    zones: list[Rect]) -> bool:
+                    zones: list[Rect], swap: bool = True) -> bool:
         if self.watcher.drag is not None:
             return False          # a new drag started; leave the WM alone
-        self.snap_zones(xid, monitor, indices, zones=zones)
+        self.snap_zones(xid, monitor, indices, zones=zones, swap=swap)
         for delay in (180, 420, 900):
             GLib.timeout_add(
                 delay, lambda: self._reassert(xid, monitor, indices, zones)
