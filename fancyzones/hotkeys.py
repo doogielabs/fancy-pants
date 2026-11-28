@@ -1,0 +1,160 @@
+"""Global keyboard shortcuts.
+
+Shortcuts are grabbed on the root window with ``XGrabKey`` on our own connection,
+so they fire regardless of which window has focus. Each binding is grabbed twice
+more with Caps Lock / Num Lock added and those bits are masked off when matching,
+so a lit lock key never silently disables snapping.
+
+Default bindings (all configurable in ``config.json``)::
+
+    Super+Alt+1..9   snap the focused window into zone 1..9
+    Super+Alt+Right  send it to the next display
+    Super+Alt+Left   send it to the previous display
+    Super+Alt+C      cycle it through the zones of its display
+    Super+Alt+U      undo the last snap
+    Super+Alt+Z      open the layout editor
+"""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from Xlib import X, XK
+
+from .config import Config
+from .xwin import XWin
+
+#: How many ``<prefix><digit>`` zone bindings to install.
+MAX_ZONE_KEYS = 9
+#: Lock bits ignored when matching a grabbed key.
+_IGNORED = X.LockMask | X.Mod2Mask
+
+
+def mods_of(prefix: str) -> int:
+    """Modifier mask for a prefix such as ``'<Super><Alt>'``."""
+    table = {
+        "<shift>": X.ShiftMask,
+        "<ctrl>": X.ControlMask,
+        "<control>": X.ControlMask,
+        "<alt>": X.Mod1Mask,
+        "<super>": X.Mod4Mask,
+        "<meta>": X.Mod4Mask,
+    }
+    mods = 0
+    rest = prefix.strip()
+    while rest.startswith("<"):
+        end = rest.find(">")
+        if end < 0:
+            break
+        mods |= table.get(rest[: end + 1].lower(), 0)
+        rest = rest[end + 1 :]
+    return mods
+
+
+class Hotkeys:
+    """Owns the key grabs and turns KeyPress events into action names."""
+
+    def __init__(self, xw: XWin, cfg: Config,
+                 on_action: Callable[[str], None] | None = None):
+        self.xw = xw
+        self.cfg = cfg
+        self.on_action = on_action or (lambda name: None)
+        #: keycode -> (mods, action name)
+        self.by_keycode: dict[int, tuple[int, str]] = {}
+        self.grabbed: list[tuple[int, int]] = []
+        self.failed: list[str] = []
+
+    # ------------------------------------------------------------------ setup
+    def install(self) -> None:
+        """Grab every configured shortcut, recording any that were unavailable."""
+        self.uninstall()
+        hk = self.cfg.settings.hotkeys
+        prefix = hk.get("zone_prefix", "<Super><Alt>")
+        base = mods_of(prefix)
+
+        for i in range(1, MAX_ZONE_KEYS + 1):
+            ks = XK.string_to_keysym(str(i))
+            if ks:
+                self._grab(ks, base, f"zone{i}", label=f"{prefix}{i}")
+
+        labels = {
+            "next_monitor": "send to next display",
+            "prev_monitor": "send to previous display",
+            "cycle_zone": "cycle zones",
+            "editor": "open editor",
+            "restore": "undo snap",
+        }
+        for action in labels:
+            spec = hk.get(action)
+            if not spec:
+                continue
+            parsed = XWin.parse_binding(spec)
+            if not parsed:
+                self.failed.append(f"{spec} ({labels[action]}): unparseable")
+                continue
+            ks, mods = parsed
+            self._grab(ks, mods, action, label=spec)
+
+    def _grab(self, keysym: int, mods: int, action: str, label: str = "") -> bool:
+        keycode = self.xw.d.keysym_to_keycode(keysym)
+        if not keycode:
+            self.failed.append(f"{label or action}: no key on this keyboard")
+            return False
+        # Grab with each lock-key combination so Caps/Num Lock cannot break it.
+        for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
+            try:
+                self.xw.root.grab_key(
+                    keycode, mods | extra, True, X.GrabModeAsync, X.GrabModeAsync
+                )
+            except Exception:
+                self.failed.append(f"{label or action}: grab refused (already taken?)")
+                return False
+        self.by_keycode[keycode] = (mods, action)
+        self.grabbed.append((keycode, mods))
+        return True
+
+    def uninstall(self) -> None:
+        for keycode, mods in self.grabbed:
+            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
+                try:
+                    self.xw.root.ungrab_key(keycode, mods | extra)
+                except Exception:
+                    pass
+        self.by_keycode.clear()
+        self.grabbed.clear()
+        self.failed.clear()
+
+    # ---------------------------------------------------------------- dispatch
+    def handle(self, ev) -> bool:
+        """Feed an X event; returns True when it triggered a binding."""
+        if ev.type != X.KeyPress:
+            return False
+        entry = self.by_keycode.get(int(ev.detail))
+        if entry is None:
+            return False
+        mods, action = entry
+        state = int(ev.state) & ~_IGNORED
+        if state != mods:
+            return False
+        self.on_action(action)
+        return True
+
+    def describe(self) -> list[str]:
+        """Human-readable list of live bindings."""
+        out = []
+        for keycode, (mods, action) in sorted(
+            self.by_keycode.items(), key=lambda kv: kv[1][1]
+        ):
+            names = []
+            for bit, nm in (
+                (X.ControlMask, "Ctrl"),
+                (X.Mod1Mask, "Alt"),
+                (X.Mod4Mask, "Super"),
+                (X.ShiftMask, "Shift"),
+            ):
+                if mods & bit:
+                    names.append(nm)
+            key = self.xw.d.keycode_to_keysym(keycode, 0)
+            label = XK.keysym_to_string(key) or (f"0x{key:x}" if key else str(keycode))
+            out.append(f"{'+'.join(names + [label]):24s} {action}")
+        return out

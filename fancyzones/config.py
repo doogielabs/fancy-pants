@@ -1,0 +1,250 @@
+"""Configuration model and persistence.
+
+Layout on disk (``$XDG_CONFIG_HOME/fancy-zones/config.json``)::
+
+    {
+      "version": 1,
+      "settings": { "trigger": "shift", "gap": 8, ... },
+      "layouts":  { "<layout name>": { "zones": [ {x,y,w,h}, ... ] } },
+      "monitors": { "DP-4|2160x3840": "<layout name>", ... }
+    }
+
+The monitor key embeds the current mode, so rotating or resizing a display
+gives it a fresh layout instead of stretching an old one - while the previous
+key keeps its zones if you rotate back.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from .geometry import ZoneFrac
+
+CONFIG_VERSION = 1
+
+
+def config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(base) / "fancy-zones"
+
+
+def config_path() -> Path:
+    return config_dir() / "config.json"
+
+
+# --------------------------------------------------------------------------
+# Layouts
+# --------------------------------------------------------------------------
+@dataclass
+class Layout:
+    """A named set of zones for one monitor.
+
+    Zones are fractions of the work area; ``gap`` and ``margin`` are pixels and
+    are applied when resolving to rectangles, so zones never touch.
+    """
+
+    name: str
+    zones: list[ZoneFrac] = field(default_factory=list)
+    gap: int = 8
+    margin: int = 0
+    workarea_only: bool = True
+    note: str = ""
+
+    def to_json(self) -> dict:
+        return {
+            "name": self.name,
+            "gap": self.gap,
+            "margin": self.margin,
+            "workarea_only": self.workarea_only,
+            "note": self.note,
+            "zones": [z.to_json() for z in self.zones],
+        }
+
+    @classmethod
+    def from_json(cls, name: str, d: dict) -> "Layout":
+        return cls(
+            name=name,
+            zones=[ZoneFrac.from_json(z) for z in d.get("zones", [])],
+            gap=int(d.get("gap", 8)),
+            margin=int(d.get("margin", 0)),
+            workarea_only=bool(d.get("workarea_only", True)),
+            note=str(d.get("note", "")),
+        )
+
+
+# --------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------
+#: Modifier that must be held while dragging for the zone overlay to appear.
+TRIGGERS = ("shift", "ctrl", "alt", "super", "none")
+
+
+@dataclass
+class Settings:
+    trigger: str = "shift"            # see TRIGGERS
+    show_overlay_on_drag: bool = True
+    #: Swap two zoned windows when one is dropped on the other's zone.
+    swap_on_drop: bool = True
+    #: Snap the focused window with keyboard hotkeys (Super+Alt+<n>).
+    enable_hotkeys: bool = True
+    show_zone_numbers: bool = True
+    #: Fade the inactive zones so the target reads clearly.
+    dim_others: bool = True
+    gap: int = 8
+    margin: int = 0
+    #: Pixels of pointer travel before a press counts as a drag.
+    drag_threshold: int = 4
+    #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
+    excluded_classes: list[str] = field(
+        default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
+    )
+    colors: dict = field(
+        default_factory=lambda: {
+            "accent": "#39d0c3",
+            "fill": "#1b2a33",
+            "stroke": "#7ef0e4",
+            "label": "#08151a",
+            "backdrop_alpha": 0.18,
+            "fill_alpha": 0.42,
+            "active_fill_alpha": 0.62,
+        }
+    )
+    hotkeys: dict = field(
+        default_factory=lambda: {
+            "zone_prefix": "<Super><Alt>",
+            "next_monitor": "<Super><Alt>Right",
+            "prev_monitor": "<Super><Alt>Left",
+            "cycle_zone": "<Super><Alt>c",
+            "editor": "<Super><Alt>z",
+            "restore": "<Super><Alt>u",
+        }
+    )
+
+    def to_json(self) -> dict:
+        return {
+            "trigger": self.trigger,
+            "show_overlay_on_drag": self.show_overlay_on_drag,
+            "swap_on_drop": self.swap_on_drop,
+            "enable_hotkeys": self.enable_hotkeys,
+            "show_zone_numbers": self.show_zone_numbers,
+            "dim_others": self.dim_others,
+            "gap": self.gap,
+            "margin": self.margin,
+            "drag_threshold": self.drag_threshold,
+            "excluded_classes": self.excluded_classes,
+            "colors": self.colors,
+            "hotkeys": self.hotkeys,
+        }
+
+    @classmethod
+    def from_json(cls, d: dict) -> "Settings":
+        s = cls()
+        known = {f for f in s.__dataclass_fields__}  # type: ignore[attr-defined]
+        for k, v in d.items():
+            if k not in known:
+                continue
+            if k == "colors":
+                merged = dict(s.colors)
+                merged.update(v or {})
+                v = merged
+            elif k == "hotkeys":
+                merged = dict(s.hotkeys)
+                merged.update(v or {})
+                v = merged
+            setattr(s, k, v)
+        if s.trigger not in TRIGGERS:
+            s.trigger = "shift"
+        return s
+
+
+# --------------------------------------------------------------------------
+# Root config
+# --------------------------------------------------------------------------
+@dataclass
+class Config:
+    version: int = CONFIG_VERSION
+    settings: Settings = field(default_factory=Settings)
+    layouts: dict[str, Layout] = field(default_factory=dict)
+    #: monitor key -> layout name
+    monitors: dict[str, str] = field(default_factory=dict)
+    path: Path | None = None
+
+    # -- lookup -----------------------------------------------------------
+    def layout_for(self, monitor_key: str) -> Layout | None:
+        name = self.monitors.get(monitor_key)
+        if name and name in self.layouts:
+            return self.layouts[name]
+        return None
+
+    def assign(self, monitor_key: str, layout: Layout) -> None:
+        self.layouts[layout.name] = layout
+        self.monitors[monitor_key] = layout.name
+
+    def unique_layout_name(self, base: str) -> str:
+        if base not in self.layouts:
+            return base
+        i = 2
+        while f"{base} {i}" in self.layouts:
+            i += 1
+        return f"{base} {i}"
+
+    def renamed_layout(self, old: Layout, new_name: str) -> Layout:
+        """Rename a layout and fix every monitor pointing at it."""
+        new = replace(old, name=new_name)
+        self.layouts.pop(old.name, None)
+        self.layouts[new_name] = new
+        for k, v in list(self.monitors.items()):
+            if v == old.name:
+                self.monitors[k] = new_name
+        return new
+
+    # -- io ---------------------------------------------------------------
+    @classmethod
+    def load(cls, path: "Path | str | None" = None) -> "Config":
+        path = Path(path) if path else config_path()
+        if not path.exists():
+            cfg = cls(path=path)
+            cfg.save()
+            return cfg
+        try:
+            raw = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            backup = path.with_suffix(".json.bad")
+            try:
+                path.replace(backup)
+            except OSError:
+                pass
+            raise SystemExit(
+                f"fancy-zones: {path} is not readable JSON ({exc}); "
+                f"moved it aside to {backup}"
+            )
+        layouts = {
+            name: Layout.from_json(name, d)
+            for name, d in (raw.get("layouts") or {}).items()
+        }
+        return cls(
+            version=int(raw.get("version", CONFIG_VERSION)),
+            settings=Settings.from_json(raw.get("settings") or {}),
+            layouts=layouts,
+            monitors=dict(raw.get("monitors") or {}),
+            path=path,
+        )
+
+    def save(self, path: "Path | str | None" = None) -> Path:
+        path = Path(path) if path else (self.path or config_path())
+        self.version = CONFIG_VERSION
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": self.version,
+            "settings": self.settings.to_json(),
+            "layouts": {n: l.to_json() for n, l in sorted(self.layouts.items())},
+            "monitors": dict(sorted(self.monitors.items())),
+        }
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n")
+        tmp.replace(path)
+        return path

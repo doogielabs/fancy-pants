@@ -1,0 +1,196 @@
+# fancy-zones
+
+FancyZones-style custom window zones for Linux (X11). Hold a modifier, drag a
+window, and drop it into a zone you designed - on every monitor independently.
+
+Built for the arrangement it started on: two 2160x3840 portrait panels flanking
+a 3840x2160 landscape one, on Linux Mint 22.3 Cinnamon. It talks standard EWMH
+and XRandR rather than Muffin internals, so it survives desktop updates and works
+on other X11 window managers that implement `_NET_MOVERESIZE_WINDOW`.
+
+## Status
+
+Working and tested against the live display:
+
+| Feature | State |
+| --- | --- |
+| Drag a window into a zone (Shift held) | tested, pixel-exact |
+| Per-monitor custom layouts | works |
+| Overlay with zone numbers and highlight | tested: geometry exact, click-through |
+| Swap two zoned windows by dropping on each other | tested, pixel-exact |
+| Keyboard snapping `Super+Alt+1..9` | tested end-to-end through the daemon |
+| Send window to next/previous display | works |
+| Cycle a window through its zones | works |
+| Undo a snap (`Super+Alt+U`) | tested |
+| Graphical layout editor | built, needs your eyes |
+| Hot-plug / resolution change handling | works (layouts keyed by mode) |
+
+## Install
+
+No build step and no extra packages - it uses what Mint already ships
+(`python3-xlib`, `python3-gi` + GTK 3, `pycairo`).
+
+```bash
+cd ~/programs/fancy-zones
+python3 -m fancyzones doctor        # checks the environment
+python3 -m fancyzones seed          # starter layouts for your displays
+python3 -m fancyzones run           # start it
+```
+
+If `doctor` complains:
+
+```bash
+sudo apt install python3-xlib python3-gi gir1.2-gtk-3.0 python3-cairo
+```
+
+**X11 only.** On a Wayland session a client cannot move other windows at all.
+Check with `echo $XDG_SESSION_TYPE` - yours is `x11`.
+
+Start it at login once you are happy:
+
+```bash
+python3 -m fancyzones autostart install     # writes ~/.config/autostart
+python3 -m fancyzones autostart remove
+```
+
+## Using it
+
+Hold **Shift** and start dragging any window: the display lights up with your
+zones, the one under the cursor highlights, and releasing drops the window into
+it. Releasing outside every zone leaves the window where you put it. Drop a
+zoned window onto another zoned window's zone and they swap.
+
+Defaults, all changeable in `~/.config/fancy-zones/config.json`:
+
+| Shortcut | Action |
+| --- | --- |
+| `Super+Alt+1` … `9` | snap the focused window into that zone |
+| `Super+Alt+Right` / `Left` | send it to the next / previous display |
+| `Super+Alt+C` | cycle it through the zones of its display |
+| `Super+Alt+U` | undo the last snap |
+| `Super+Alt+Z` | open the layout editor |
+
+Set `settings.trigger` to `"ctrl"`, `"alt"`, `"super"` or `"none"` (zones appear
+on every drag, no modifier) to taste.
+
+## Designing layouts
+
+```bash
+python3 -m fancyzones editor
+```
+
+One tab per display. Drag on empty space to draw a zone, drag a body to move it,
+drag an edge or corner to resize. Edges snap to halves, thirds and each other.
+
+| Key | Action |
+| --- | --- |
+| `Delete` / `Ctrl+D` | delete / duplicate the selection |
+| `Ctrl+A` | select all |
+| `X` | split each selected zone in two |
+| `R` / `C` | arrange the selection as equal rows / columns |
+| arrows / `Shift`+arrows | nudge 1 % / 5 % |
+| `=` / `-` | grow / shrink the selection |
+| `G` | toggle the gap |
+| `Ctrl+Z` | undo |
+| `Enter` | save and quit |
+
+Nothing is written until you save, and the daemon reloads the file on change, so
+a save takes effect immediately. By hand works too:
+
+```bash
+python3 -m fancyzones monitors          # display keys
+python3 -m fancyzones layouts           # layout library
+python3 -m fancyzones assign DP-4 "Portrait · Sidebar + 3 rows"
+python3 -m fancyzones status
+```
+
+### The config file
+
+`~/.config/fancy-zones/config.json`:
+
+```json
+{
+  "version": 1,
+  "settings": { "trigger": "shift", "gap": 8, "show_overlay_on_drag": true },
+  "layouts": {
+    "Portrait · Sidebar + 3 rows": {
+      "gap": 8, "margin": 0, "workarea_only": true,
+      "zones": [
+        { "x": 0.00, "y": 0.00, "w": 0.28, "h": 1.00, "name": "Sidebar" },
+        { "x": 0.28, "y": 0.00, "w": 0.72, "h": 0.34 }
+      ]
+    }
+  },
+  "monitors": { "DP-4|2160x3840": "Portrait · Sidebar + 3 rows" }
+}
+```
+
+Zones are **fractions of the work area**, not pixels, so rotating a monitor or
+changing its resolution keeps the layout sensible instead of stretching it. The
+monitor key embeds the current mode (`DP-4|2160x3840`), so a rotated display
+gets its own layout and rotating back restores the old one. `gap` separates
+neighbouring zones; `margin` insets everything from the display edge;
+`workarea_only` keeps zones clear of panels.
+
+## Testing
+
+```bash
+./tools/test_drag.py            # 14 assertions against the live WM
+./tools/check_overlay.py        # does the overlay paint where it should
+python3 -m fancyzones doctor    # environment
+python3 -m fancyzones probe     # live detector output; press q to quit
+```
+
+`test_drag.py` drives a real drag with the XTEST extension, so it **takes over
+your mouse** for a couple of seconds and moves windows it creates itself (it
+never touches yours). Scenarios: `math`, `keyboard`, `drag`, `swap`.
+
+## How it works
+
+X11 gives a client no way to watch another client's drag - while the WM moves a
+window it holds an active pointer grab. The detector therefore infers a drag from
+three corroborating signals: button 1 logically down (`QueryPointer` reports it
+even during a grab), a frame window that moved within the last 200 ms
+(`ConfigureNotify` via `SubstructureNotifyMask` on root), and the pointer being
+inside that window's decoration. See `fancyzones/watcher.py`.
+
+Placement is the fiddly part: Muffin positions by **frame** but sizes by
+**client**, adds invisible resize borders beyond `_NET_FRAME_EXTENTS`, applies
+moves asynchronously, and refuses EWMH moves outright for windows it decorates
+without reparenting. `XWin.move_resize` tries each interpretation, keeps the one
+that reproduces the requested *visible* rectangle, falls back to configuring the
+frame, and remembers which route worked per window. Full details in
+[docs/platform-notes.md](docs/platform-notes.md).
+
+## Layout
+
+```
+fancyzones/
+  geometry.py    Rect and zone fractions - all the coordinate maths
+  config.py      settings, layout library, on-disk format
+  defaults.py    stock layouts and first-run seeding
+  display.py     monitor discovery (Gdk/RandR)
+  xwin.py        EWMH/X11: enumerate, measure, move windows
+  watcher.py     drag detection state machine
+  overlay.py     per-display override-redirect overlay painting
+  engine.py      zone resolution, snapping, swap, undo, hotkey actions
+  hotkeys.py     XGrabKey bindings
+  editor.py      GTK layout editor
+  app.py         daemon: GLib loop over the X connection
+tools/
+  test_drag.py       live end-to-end tests (simulated drags)
+  check_overlay.py   pixel verification of the overlay
+  probe_drag.py      live detector diagnostics
+docs/platform-notes.md   everything learned about Muffin's quirks
+```
+
+## Known limitations
+
+* X11 only, as above.
+* Zones are rectangles. FancyZones' diagonal/split layouts are not modelled.
+* A window dragged onto a zone on another display follows the pointer across
+  displays (like FancyZones), but per-monitor *stacking* rules ("zone 3 always
+  sits above zone 1") are not implemented.
+* The editor has not been driven by a human yet - report anything odd.
+* Fullscreen games and windows that override their own placement can refuse to
+  be snapped; the daemon reports that as `False` rather than forcing it.

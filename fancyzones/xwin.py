@@ -1,0 +1,651 @@
+"""X11 window manipulation for fancy-zones (python-xlib, EWMH only).
+
+Everything the app needs from the display server lives here: enumerating managed
+windows, resolving their geometry in root coordinates, moving/resizing them, and
+the small amount of event plumbing used to notice an interactive drag.
+
+Design notes worth knowing before editing:
+
+* Cinnamon's Muffin **reparents** windows into a frame window. ``_NET_FRAME_EXTENTS``
+  reports the decoration size (on stock Cinnamon: ``0 left, 0 right, 32 top, 0 bottom``),
+  and client coordinates are relative to the frame, not the root.
+* ``Display.translate_coords`` in python-xlib does not do what its name suggests
+  here, so root coordinates are computed by walking the parent chain and summing
+  ``configure`` offsets (see :meth:`XWin.rect_in_root`).
+* Moves go through ``_NET_MOVERESIZE_WINDOW`` so the window manager stays in
+  charge of struts, maximised state and work-area clamping; direct ``configure``
+  is only a fallback for windows the WM will not move that way.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import time
+from dataclasses import dataclass
+
+from Xlib import X, XK, Xatom, display, error, protocol
+
+from .geometry import Rect
+
+# Window types we never snap: panels, desktops, popups, tooltips.
+_SKIP_TYPES = {
+    "_NET_WM_WINDOW_TYPE_DESKTOP",
+    "_NET_WM_WINDOW_TYPE_DOCK",
+    "_NET_WM_WINDOW_TYPE_TOOLBAR",
+    "_NET_WM_WINDOW_TYPE_MENU",
+    "_NET_WM_WINDOW_TYPE_TOOLTIP",
+    "_NET_WM_WINDOW_TYPE_SPLASH",
+    "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+    "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+    "_NET_WM_WINDOW_TYPE_COMBO",
+    "_NET_WM_WINDOW_TYPE_DND",
+    "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+}
+
+# _NET_MOVERESIZE_WINDOW flag bits (EWMH 1.4).
+_MW_X, _MW_Y, _MW_W, _MW_H = 1 << 8, 1 << 9, 1 << 10, 1 << 11
+_GRAVITY_NORTH_WEST = X.NorthWestGravity  # 1
+
+
+@dataclass
+class WindowInfo:
+    xid: int
+    frame: int
+    rect: Rect              # client area in root coordinates
+    extents: tuple[int, int, int, int]  # left, right, top, bottom
+    wclass: tuple[str, str]
+    title: str
+    minimized: bool
+    outer: Rect | None = None  # decoration-inclusive rect, measured from the frame
+
+    @property
+    def frame_rect(self) -> Rect:
+        """The whole decoration including invisible resize borders.
+
+        Used for hit-testing drags: the pointer can sit in the border Muffin
+        uses for edge resizing, which ``_NET_FRAME_EXTENTS`` does not report.
+        """
+        if self.outer is not None:
+            return self.outer
+        l, r, t, b = self.extents
+        return Rect(self.rect.x - l, self.rect.y - t,
+                    self.rect.w + l + r, self.rect.h + t + b)
+
+    @property
+    def visible(self) -> Rect:
+        """What the user sees: client area plus the reported decoration."""
+        l, r, t, b = self.extents
+        return Rect(self.rect.x - l, self.rect.y - t,
+                    self.rect.w + l + r, self.rect.h + t + b)
+
+    @property
+    def key(self) -> str:
+        return f"{self.title} <{self.wclass[0] or '?'}>"
+
+
+class XWin:
+    """Single-connection facade over the X server."""
+
+    def __init__(self, dpy: str | None = None):
+        self.d = display.Display(dpy)
+        self.screen = self.d.screen()
+        self.root = self.screen.root
+        names = [
+            "_NET_CLIENT_LIST_STACKING",
+            "_NET_ACTIVE_WINDOW",
+            "_NET_MOVERESIZE_WINDOW",
+            "_NET_FRAME_EXTENTS",
+            "_NET_WM_NAME",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_ABOVE",
+            "UTF8_STRING",
+            "WM_PROTOCOLS",
+            "WM_DELETE_WINDOW",
+        ]
+        names += sorted(_SKIP_TYPES)
+        self.a = {n: self.d.intern_atom(n) for n in names}
+        self._skip_atoms = {self.a[n] for n in _SKIP_TYPES}
+        self._frame_cache: dict[int, int] = {}
+        #: xid -> which move route worked last ("ewmh", "ewmh2", "configure").
+        self._move_method: dict[int, str] = {}
+
+    def forget(self, xid: int) -> None:
+        """Drop cached knowledge about a window that went away."""
+        self._frame_cache.pop(xid, None)
+        self._move_method.pop(xid, None)
+
+    # ------------------------------------------------------------------ util
+    def win(self, xid: int):
+        return self.d.create_resource_object("window", xid)
+
+    @contextlib.contextmanager
+    def _guard(self):
+        """Swallow X errors from touching a window that just died."""
+        self.d.sync()
+        try:
+            yield
+        except error.XError:
+            pass
+        finally:
+            self.d.sync()
+
+    def flush(self):
+        self.d.flush()
+
+    def fd(self) -> int:
+        return self.d.display.fileno()
+
+    # -------------------------------------------------------------- properties
+    def _cardinals(self, w, atom: str) -> list[int]:
+        p = w.get_full_property(self.a[atom], Xatom.CARDINAL)
+        return list(p.value) if p and p.value else []
+
+    def _atoms(self, w, atom: str) -> list[int]:
+        p = w.get_full_property(self.a[atom], Xatom.ATOM)
+        return list(p.value) if p and p.value else []
+
+    def title(self, xid: int) -> str:
+        w = self.win(xid)
+        p = w.get_full_property(self.a["_NET_WM_NAME"], self.a["UTF8_STRING"])
+        if p is None or not p.value:
+            p = w.get_full_property(Xatom.WM_NAME, Xany := 0)
+        if p is None or not p.value:
+            return ""
+        raw = bytes(p.value)
+        return raw.decode("utf-8", "replace").strip()
+
+    def wm_class(self, xid: int) -> tuple[str, str]:
+        try:
+            c = self.win(xid).get_wm_class()
+        except error.XError:
+            return ("", "")
+        return (c[0].lower(), c[1].lower()) if c else ("", "")
+
+    # ------------------------------------------------------------ geometry
+    def rect_in_root(self, xid: int) -> Rect | None:
+        """**Client-area** rectangle in root coordinates.
+
+        Walks the parent chain summing configure offsets. The size must come
+        from the client itself: a Muffin frame is larger than its client by the
+        decoration *and* invisible resize borders (measured here: +20 px wide,
+        +50 px tall), so taking the outermost geometry would be wrong.
+        """
+        cur = self.win(xid)
+        root_id = int(self.root.id)
+        x = y = 0
+        w = h = None
+        for _ in range(12):  # frames are never deeper than this in practice
+            try:
+                g = cur.get_geometry()
+                parent = cur.query_tree().parent
+            except error.XError:
+                return None
+            if w is None:  # the client defines the size we care about
+                w, h = g.width, g.height
+            x += g.x
+            y += g.y
+            if int(parent.id) == root_id:
+                break
+            cur = parent
+        if w is None:
+            return None
+        return Rect(x, y, w, h)
+
+    def outer_rect(self, xid: int) -> Rect | None:
+        """Decoration-inclusive rectangle, from the frame window itself."""
+        frame = self.frame_of(xid)
+        if frame is None or frame == xid:
+            rect = self.rect_in_root(xid)
+            if rect is None:
+                return None
+            l, r, t, b = self.extents(xid)
+            return Rect(rect.x - l, rect.y - t, rect.w + l + r, rect.h + t + b)
+        return self.rect_in_root(frame)
+
+    def visible_rect(self, xid: int) -> Rect | None:
+        """The rectangle the user actually sees (titlebar included).
+
+        This is the client area expanded by ``_NET_FRAME_EXTENTS`` - the
+        invisible resize borders Muffin adds on top of that are deliberately
+        excluded, because zones should describe what is visible, exactly like
+        FancyZones does.
+        """
+        rect = self.rect_in_root(xid)
+        if rect is None:
+            return None
+        l, r, t, b = self.extents(xid)
+        return Rect(rect.x - l, rect.y - t, rect.w + l + r, rect.h + t + b)
+
+    def frame_offset(self, xid: int) -> tuple[int, int] | None:
+        """Where the client sits inside its parent frame, in pixels.
+
+        Used by tests and diagnostics; Muffin reports this as ``(10, 40)`` for a
+        32 px titlebar plus invisible resize borders.
+        """
+        try:
+            g = self.win(xid).get_geometry()
+            return (g.x, g.y)
+        except error.XError:
+            return None
+
+    def frame_of(self, xid: int) -> int | None:
+        """Ancestor that is a direct child of the root window."""
+        cached = self._frame_cache.get(xid)
+        if cached is not None:
+            return cached
+        cur = self.win(xid)
+        root_id = int(self.root.id)
+        for _ in range(12):
+            try:
+                parent = cur.query_tree().parent
+            except error.XError:
+                return None
+            if int(parent.id) == root_id:
+                self._frame_cache[xid] = int(cur.id)
+                return int(cur.id)
+            cur = parent
+        return None
+
+    def extents(self, xid: int) -> tuple[int, int, int, int]:
+        """Reported decoration size, clamped to something sane.
+
+        Some toolkits publish nonsense here, and a wild value would otherwise
+        turn into a negative coordinate that cannot even be packed into the
+        unsigned ``_NET_MOVERESIZE_WINDOW`` payload.
+        """
+        e = self._cardinals(self.win(xid), "_NET_FRAME_EXTENTS")
+        if len(e) != 4:
+            return (0, 0, 0, 0)
+        def clamp(v: int) -> int:
+            v = int(v)
+            if v < 0:      # some clients store -1 for "no decoration"
+                return 0
+            return min(v, 4096)
+        return (clamp(e[0]), clamp(e[1]), clamp(e[2]), clamp(e[3]))
+
+    def is_viewable(self, xid: int) -> bool:
+        try:
+            return self.win(xid).get_attributes().map_state == X.IsViewable
+        except error.XError:
+            return False
+
+    # -------------------------------------------------------------- enumeration
+    def client_list(self) -> list[int]:
+        """Managed windows, bottom of the stack first."""
+        p = self.root.get_full_property(
+            self.a["_NET_CLIENT_LIST_STACKING"], Xatom.WINDOW
+        )
+        return [int(v) for v in (p.value if p and p.value else [])]
+
+    def info(self, xid: int) -> WindowInfo | None:
+        if not self.is_viewable(xid):
+            return None
+        w = self.win(xid)
+        types = set(self._atoms(w, "_NET_WM_WINDOW_TYPE"))
+        if types & self._skip_atoms:
+            return None
+        rect = self.rect_in_root(xid)
+        if rect is None or rect.w < 20 or rect.h < 20:
+            return None
+        states = set(self._cardinals(w, "_NET_WM_STATE"))
+        minimized = not self.is_viewable(xid)
+        return WindowInfo(
+            xid=xid,
+            frame=self.frame_of(xid) or xid,
+            rect=rect,
+            extents=self.extents(xid),
+            wclass=self.wm_class(xid),
+            title=self.title(xid),
+            minimized=minimized,
+            outer=self.outer_rect(xid),
+        )
+
+    def managed(self, excluded_classes: list[str] | None = None) -> list[WindowInfo]:
+        """Snappable windows, bottom-to-top."""
+        bad = {c.lower() for c in (excluded_classes or [])}
+        out: list[WindowInfo] = []
+        for xid in self.client_list():
+            inf = self.info(xid)
+            if inf is None:
+                continue
+            if bad and (inf.wclass[0] in bad or inf.wclass[1] in bad):
+                continue
+            out.append(inf)
+        return out
+
+    def active(self) -> int | None:
+        p = self.root.get_full_property(self.a["_NET_ACTIVE_WINDOW"], Xatom.WINDOW)
+        if not p or not p.value:
+            return None
+        xid = int(p.value[0])
+        return xid if xid and self.is_viewable(xid) else None
+
+    def topmost_at(
+        self,
+        x: int,
+        y: int,
+        windows: list[WindowInfo] | None = None,
+        slop: int = 0,
+    ) -> WindowInfo | None:
+        """Topmost managed window whose decoration contains the point.
+
+        During a titlebar drag the pointer sits above the client area, so the
+        frame rect (not ``rect``) is the right thing to test.
+        """
+        for inf in reversed(windows or self.managed()):
+            if inf.frame_rect.contains(x, y, slop):
+                return inf
+        return None
+
+    # -------------------------------------------------------------- mutation
+    def _send_moveresize(self, xid: int, at: Rect) -> None:
+        """Send ``_NET_MOVERESIZE_WINDOW`` for ``xid``.
+
+        Two details that are easy to get wrong (both cost me an hour):
+
+        * the **destination** of the SendEvent is the root window, but the
+          ``window`` field *inside* the ClientMessage must be the target client -
+          set both to root and the WM silently ignores you;
+        * Muffin treats the coordinates as the **frame** position, so a 32 px
+          titlebar shows up as a vertical offset unless we compensate.
+        """
+        ev = protocol.event.ClientMessage(
+            window=self.win(xid),
+            client_type=self.a["_NET_MOVERESIZE_WINDOW"],
+            data=(
+                32,
+                (
+                    # The payload is unsigned; clamp so a window parked at a
+                    # negative offset cannot overflow the request.
+                    max(0, _GRAVITY_NORTH_WEST | _MW_X | _MW_Y | _MW_W | _MW_H),
+                    max(0, at.x),
+                    max(0, at.y),
+                    max(1, at.w),
+                    max(1, at.h),
+                ),
+            ),
+        )
+        with self._guard():
+            self.root.send_event(
+                ev,
+                propagate=False,
+                event_mask=X.SubstructureNotifyMask | X.StructureNotifyMask,
+            )
+            self.d.flush()
+
+    def move_resize(self, xid: int, target: Rect, timeout: float = 0.25) -> bool:
+        """Place a window so its **visible** bounds (titlebar included) fill ``target``.
+
+        Zone rectangles are described in visible space, which is what FancyZones
+        does. Translating that into a request is WM-specific and the single
+        fiddliest part of this whole program:
+
+        * Muffin treats the coordinates as the **frame** position (so a 32 px
+          titlebar appears as a vertical offset) but takes the size for the
+          **client** area. Requesting ``h`` therefore makes a window 32 px taller
+          than the zone unless we subtract the decoration first.
+        * Other WMs place the client directly.
+
+        Rather than hard-coding one, we try each interpretation and keep the one
+        that actually produces the requested visible rectangle, then fall back to
+        configuring the frame ourselves.
+        """
+        if self.rect_in_root(xid) is None:
+            return False
+        l, r, t, b = self.extents(xid)
+        candidates = (
+            # Frame-position WM (Muffin/Cinnamon): position is the frame's top
+            # left, size is the client's.
+            Rect(target.x, target.y, target.w, max(60, target.h - t - b)),
+            # Client-position WM: both refer to the client area.
+            Rect(target.x - l, target.y - t, target.w, target.h),
+        )
+        # Windows differ in which route works, and finding out costs a timeout.
+        # Remember what worked for this window and try that first.
+        method = self._move_method.get(xid)
+        if method == "configure":
+            if self._configure_frame(xid, target) and self.await_rect(
+                xid, target, 0.25, space="visible"
+            ):
+                return True
+            self._move_method.pop(xid, None)   # fall through and re-learn
+        before = self.rect_in_root(xid)
+        for req in (candidates if method != "ewmh2" else tuple(reversed(candidates))):
+            self._send_moveresize(xid, req)
+            if self.await_rect(xid, target, timeout, space="visible"):
+                self._move_method[xid] = "ewmh" if req is candidates[0] else "ewmh2"
+                return True
+            if self.rect_in_root(xid) == before:
+                # The WM ignored the request outright (Muffin does this for
+                # windows it decorates without reparenting); asking again in a
+                # different interpretation cannot help, so stop wasting a
+                # timeout before the direct-configure fallback.
+                break
+        if self._configure_frame(xid, target) and self.await_rect(
+            xid, target, 0.25, space="visible"
+        ):
+            self._move_method[xid] = "configure"
+            return True
+        return False
+
+    def await_rect(
+        self,
+        xid: int,
+        want: Rect,
+        timeout: float = 0.3,
+        tol: int = 4,
+        space: str = "client",
+    ) -> bool:
+        """Wait until the window's rectangle matches ``want``.
+
+        ``space`` selects which rectangle to compare: the raw client area or the
+        visible (decoration-inclusive) bounds.
+        """
+        read = self.visible_rect if space == "visible" else self.rect_in_root
+        deadline = time.monotonic() + timeout
+        while True:
+            got = read(xid)
+            if got is not None and (
+                abs(got.x - want.x) <= tol
+                and abs(got.y - want.y) <= tol
+                and abs(got.w - want.w) <= tol
+                and abs(got.h - want.h) <= tol
+            ):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.008)
+
+    def _configure_frame(self, xid: int, target: Rect) -> bool:
+        """Non-EWMH fallback: move so the visible bounds match ``target``.
+
+        Handles both shapes of window a WM gives us:
+
+        * **reparented** (normal): configure the frame that is a direct child of
+          the root. Configuring the client instead only slides it inside the
+          decoration and leaves the frame where it was;
+        * **client-side decorated** (frame == client, e.g. Discord, GTK CSD):
+          there is no parent to compensate for, so configure the window itself
+          in root coordinates. Applying frame offsets here would fling it off
+          screen, since its geometry is already root-relative.
+        """
+        try:
+            client = self.win(xid)
+            frame_id = self.frame_of(xid)
+            if frame_id is None:
+                return False
+            l, r, t, b = self.extents(xid)
+            if frame_id == xid:
+                # Not reparented: either true client-side decoration (extents
+                # are zero) or Muffin drawing a titlebar outside the client of
+                # a root-level window. In both cases the window's own geometry
+                # is root-relative, and to make the *visible* bounds match the
+                # target the client must sit inside it by the decoration size.
+                client.configure(
+                    x=target.x + l,
+                    y=target.y + t,
+                    width=max(1, target.w - l - r),
+                    height=max(1, target.h - t - b),
+                )
+            else:
+                frame = self.win(frame_id)
+                fg = frame.get_geometry()
+                cg = client.get_geometry()
+                # Client's offset inside the frame minus the visible decoration
+                # gives where the frame root must sit for the visible top-left
+                # to land on target.
+                off_x, off_y = cg.x, cg.y
+                extra_w, extra_h = fg.width - cg.width, fg.height - cg.height
+                frame.configure(
+                    x=target.x + l - off_x,
+                    y=target.y + t - off_y,
+                    width=max(1, target.w - l - r + extra_w),
+                    height=max(1, target.h - t - b + extra_h),
+                )
+            self.d.flush()
+            return True
+        except error.XError:
+            return False
+
+    def is_maximized(self, xid: int) -> bool:
+        states = set(self._cardinals(self.win(xid), "_NET_WM_STATE"))
+        return {self.a["_NET_WM_STATE_MAXIMIZED_VERT"],
+                self.a["_NET_WM_STATE_MAXIMIZED_HORZ"]} <= states
+
+    def is_fullscreen(self, xid: int) -> bool:
+        states = set(self._cardinals(self.win(xid), "_NET_WM_STATE"))
+        return self.a["_NET_WM_STATE_FULLSCREEN"] in states
+
+    def _change_state(self, xid: int, action: int, *state_atoms: str) -> None:
+        atoms = [self.a[s] for s in state_atoms]
+        payload = [action, atoms[0], atoms[1] if len(atoms) > 1 else 0, 1, 0]
+        ev = protocol.event.ClientMessage(
+            window=self.win(xid),
+            client_type=self.a["_NET_WM_STATE"],
+            data=(32, tuple(payload)),
+        )
+        with self._guard():
+            self.win(xid).send_event(
+                ev, propagate=False, event_mask=X.StructureNotifyMask
+            )
+            self.d.flush()
+
+    def unmaximize(self, xid: int) -> None:
+        self._change_state(
+            xid, 0, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"
+        )
+
+    def exit_fullscreen(self, xid: int) -> None:
+        self._change_state(xid, 0, "_NET_WM_STATE_FULLSCREEN")
+
+    def activate(self, xid: int) -> None:
+        ev = protocol.event.ClientMessage(
+            window=self.root,
+            client_type=self.a["_NET_ACTIVE_WINDOW"],
+            data=(32, (2, X.CurrentTime, int(xid), 0, 0)),
+        )
+        with self._guard():
+            self.root.send_event(
+                ev, propagate=False,
+                event_mask=X.SubstructureNotifyMask | X.StructureNotifyMask,
+            )
+            self.d.flush()
+
+    def close(self, xid: int) -> None:
+        """Ask a window to close (used by tests and the editor preview)."""
+        ev = protocol.event.ClientMessage(
+            window=self.win(xid),
+            client_type=self.a["WM_PROTOCOLS"],
+            data=(32, (self.a["WM_DELETE_WINDOW"], X.CurrentTime, 0, 0, 0)),
+        )
+        with self._guard():
+            self.win(xid).send_event(
+                ev, propagate=False, event_mask=X.NoEventMask
+            )
+            self.d.flush()
+
+    # ------------------------------------------------------------- pointer
+    def pointer(self) -> tuple[int, int, int]:
+        """``(root_x, root_y, state_mask)``; mask stays valid during WM grabs."""
+        p = self.root.query_pointer()
+        return int(p.root_x), int(p.root_y), int(p.mask)
+
+    # --------------------------------------------------------------- events
+    def select_events(self, key_events: bool = False) -> None:
+        mask = (
+            X.SubstructureNotifyMask  # frame create/destroy/move/resize
+            | X.PropertyChangeMask   # _NET_ACTIVE_WINDOW etc.
+            | X.StructureNotifyMask  # root size changes
+        )
+        if key_events:
+            mask |= X.KeyPressMask
+        self.root.change_attributes(event_mask=mask)
+        self.d.flush()
+
+    def pending(self) -> int:
+        return self.d.pending_events()
+
+    def next_event(self):
+        return self.d.next_event()
+
+    # ----------------------------------------------------------- key bindings
+    def grab_key(self, keysym: int, mods: int) -> bool:
+        code = self.d.keysym_to_keycode(keysym)
+        if not code:
+            return False
+        for extra in (0, X.LockMask, X.Mod2Mask):  # caps/num lock tolerance
+            with self._guard():
+                self.root.grab_key(
+                    code, mods | extra, True, X.GrabModeAsync, X.GrabModeAsync
+                )
+        self.d.sync()
+        return True
+
+    def ungrab_all_keys(self) -> None:
+        with self._guard():
+            self.root.ungrab_key(X.AnyKey, X.AnyModifier)
+        self.d.flush()
+
+    @staticmethod
+    def parse_binding(text: str) -> tuple[int, int] | None:
+        """``'<Super><Alt>1'`` -> ``(keysym, modifier_mask)``."""
+        mods = 0
+        rest = text.strip()
+        while rest.startswith("<"):
+            end = rest.find(">")
+            if end < 0:
+                return None
+            token = rest[1:end].lower()
+            mods |= {
+                "shift": X.ShiftMask,
+                "ctrl": X.ControlMask,
+                "control": X.ControlMask,
+                "alt": X.Mod1Mask,
+                "super": X.Mod4Mask,
+                "meta": X.Mod4Mask,
+                "hyper": X.Mod4Mask,
+            }.get(token, 0)
+            rest = rest[end + 1 :]
+        if not rest:
+            return None
+        key = rest[-1] if len(rest) == 1 else rest
+        ks = XK.string_to_keysym(key) or XK.string_to_keysym(key.lower())
+        if not ks:
+            return None
+        # A shifted symbol (e.g. '+') implies ShiftMask.
+        if key in "!@#$%^&*()_+{}:\"<>?|~":
+            mods |= X.ShiftMask
+        return ks, mods
+
+
+def modifier_mask_for(name: str) -> int:
+    return {
+        "shift": X.ShiftMask,
+        "ctrl": X.ControlMask,
+        "alt": X.Mod1Mask,
+        "super": X.Mod4Mask,
+    }.get(name, 0)

@@ -1,0 +1,357 @@
+"""Zone resolution and window placement.
+
+The engine is the only place that mutates windows. It owns:
+
+* resolving a monitor's layout to pixel rectangles (gap/margin applied),
+* snapping a window into a zone, including un-maximising first,
+* swapping two already-zoned windows when one lands on the other's zone,
+* remembering enough state to undo a snap,
+* keyboard actions (zone N, cycle, send to next display).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .config import Config, Layout
+from ._gi import GLib
+from .display import Monitor, list_monitors, monitor_at
+from .geometry import Rect
+from .overlay import OverlaySet
+from .watcher import Drag, DragWatcher
+from .xwin import WindowInfo, XWin
+
+
+@dataclass
+class Placement:
+    """What we remember about a window we placed."""
+
+    xid: int
+    monitor_key: str
+    zone_index: int
+    rect: Rect                      # where we put it
+    restore_rect: Rect | None = None  # geometry before the first snap
+
+
+@dataclass
+class EngineState:
+    dragging: bool = False
+    monitor: Monitor | None = None
+    zone: int | None = None
+    window: str = ""
+
+
+class Engine:
+    def __init__(self, cfg: Config, xw: XWin, overlay: OverlaySet):
+        self.cfg = cfg
+        self.xw = xw
+        self.overlay = overlay
+        self.monitors: list[Monitor] = list_monitors()
+        self.placements: dict[int, Placement] = {}
+        self.state = EngineState()
+        #: Set while we move a window so the watcher ignores our own work.
+        self._placing = False
+
+        self.watcher = DragWatcher(
+            xw=xw,
+            monitors_fn=lambda: self.monitors,
+            zones_fn=self.zones_px,
+            trigger=cfg.settings.trigger,
+            on_start=self._on_drag_start,
+            on_update=self._on_drag_update,
+            on_end=self._on_drag_end,
+        )
+
+    # -------------------------------------------------------------- geometry
+    def layout_for(self, monitor: Monitor) -> Layout | None:
+        return self.cfg.layout_for(monitor.key)
+
+    def zones_px(
+        self,
+        monitor: Monitor,
+        layout: Layout | None = None,
+        area: Rect | None = None,
+    ) -> list[Rect]:
+        """Resolve zone fractions to root pixels for one display."""
+        layout = layout or self.layout_for(monitor)
+        if layout is None or not layout.zones:
+            return []
+        base = area or (monitor.work if layout.workarea_only else monitor.geom)
+        gap = max(0, layout.gap)
+        margin = max(0, layout.margin)
+        inner = base.inflate(-margin)
+        rects: list[Rect] = []
+        half = gap / 2.0
+        for z in layout.zones:
+            r = z.to_rect(inner)
+            if gap:
+                # Half the gap on each side keeps neighbours ``gap`` apart and
+                # leaves an even border at the display edge.
+                r = Rect(
+                    round(r.x + half),
+                    round(r.y + half),
+                    max(1, r.w - int(gap)),
+                    max(1, r.h - int(gap)),
+                )
+            rects.append(r.clamp_size())
+        return rects
+
+    def zone_at(self, monitor: Monitor, x: int, y: int) -> int | None:
+        for i, r in enumerate(self.zones_px(monitor)):
+            if r.contains(x, y):
+                return i
+        return None
+
+    # ------------------------------------------------------------ placement
+    def snap(
+        self,
+        xid: int,
+        monitor: Monitor,
+        index: int,
+        zones: list[Rect] | None = None,
+        info: WindowInfo | None = None,
+        remember: bool = True,
+    ) -> bool:
+        """Place a window into ``index`` of ``monitor``."""
+        zones = zones or self.zones_px(monitor)
+        if not zones or not (0 <= index < len(zones)):
+            return False
+        target = zones[index]
+        info = info or self.xw.info(xid)
+        if info is None:
+            return False
+
+        # A maximised/fullscreen window refuses sensible moves; drop those states
+        # first so the WM honours the request.
+        if self.xw.is_fullscreen(xid):
+            self.xw.exit_fullscreen(xid)
+        if self.xw.is_maximized(xid):
+            self.xw.unmaximize(xid)
+
+        self._swap_if_needed(xid, monitor, index, target)
+
+        frame = info.frame
+        self._placing = True
+        try:
+            self.watcher.note_self_move(frame)
+            ok = self.xw.move_resize(xid, target)
+        finally:
+            self._placing = False
+        if not ok:
+            return False
+        if remember:
+            prev = self.placements.get(xid)
+            self.placements[xid] = Placement(
+                xid=xid,
+                monitor_key=monitor.key,
+                zone_index=index,
+                rect=target,
+                # Remember what the user saw before the snap, so undo is exact.
+                restore_rect=(prev.restore_rect if prev else info.visible),
+            )
+        return True
+
+    def _swap_if_needed(self, xid: int, monitor: Monitor, index: int,
+                        target: Rect) -> None:
+        """FancyZones behaviour: dropping onto an occupied zone swaps."""
+        if not self.cfg.settings.swap_on_drop:
+            return
+        other = self.window_in_zone(monitor, index, exclude=xid)
+        if other is None:
+            return
+        mine = self.placements.get(xid)
+        info = self.xw.info(xid)
+        # Send the occupant to wherever the dragged window came from.
+        dest = mine.rect if mine else (info.visible if info else None)
+        if dest is None:
+            return
+        other_place = self.placements.get(other.xid)
+        self.watcher.note_self_move(other.frame)
+        self.xw.move_resize(other.xid, dest)
+        self.placements[other.xid] = Placement(
+            xid=other.xid,
+            monitor_key=mine.monitor_key if mine else monitor.key,
+            zone_index=mine.zone_index if mine else -1,
+            rect=dest,
+            restore_rect=other_place.restore_rect if other_place else None,
+        )
+
+    def window_in_zone(
+        self, monitor: Monitor, index: int, exclude: int | None = None
+    ) -> WindowInfo | None:
+        """A different window currently parked in this zone."""
+        zones = self.zones_px(monitor)
+        if not (0 <= index < len(zones)):
+            return None
+        zone = zones[index]
+        for xid, place in self.placements.items():
+            if xid == exclude or place.monitor_key != monitor.key:
+                continue
+            if place.zone_index != index:
+                continue
+            info = self.xw.info(xid)
+            if info is None:
+                continue
+            # Only swap when it still really sits there (not moved away by hand).
+            vis = info.visible
+            if abs(vis.x - zone.x) <= 60 and abs(vis.y - zone.y) <= 60:
+                return info
+        return None
+
+    def restore(self, xid: int | None = None) -> bool:
+        """Undo the last snap (``Super+Alt+U``)."""
+        xid = xid or self.xw.active()
+        if xid is None:
+            return False
+        place = self.placements.pop(xid, None)
+        if place is None or place.restore_rect is None:
+            return False
+        self.watcher.note_self_move(self.xw.frame_of(xid) or xid)
+        return self.xw.move_resize(xid, place.restore_rect)
+
+    # ---------------------------------------------------------- drag wiring
+    def _on_drag_start(self, drag: Drag) -> None:
+        if not self.cfg.settings.show_overlay_on_drag:
+            self.watcher.cancel()
+            return
+        self.state = EngineState(
+            dragging=True, monitor=drag.monitor, zone=drag.highlight,
+            window=drag.info.key,
+        )
+        self.overlay.show(
+            drag.monitor, drag.zones, drag.highlight, drag.info.title
+        )
+
+    def _on_drag_update(self, drag: Drag) -> None:
+        self.state.zone = drag.highlight
+        self.overlay.show(drag.monitor, drag.zones, drag.highlight, drag.info.title)
+
+    def _on_drag_end(self, drag: Drag, zone_index: int | None) -> None:
+        self.overlay.hide_all()
+        self.state = EngineState()
+        if zone_index is None:
+            return
+        px, py = drag.pointer
+        mon = monitor_at(self.monitors, px, py) or drag.monitor
+        # Muffin finishes its own move a moment after the button goes up, which
+        # would clobber an immediate snap. Wait for it to quiesce, place the
+        # window, then re-assert once in case a late configure still lands.
+        GLib.timeout_add(
+            70,
+            lambda: self._apply_drop(drag.xid, mon, zone_index, drag.zones),
+        )
+
+    def _apply_drop(self, xid: int, monitor: Monitor, index: int,
+                    zones: list[Rect]) -> bool:
+        if self.watcher.drag is not None:
+            return False          # a new drag started; leave the WM alone
+        self.snap(xid, monitor, index, zones=zones)
+        GLib.timeout_add(180, lambda: self._reassert(xid, monitor, index, zones))
+        return False
+
+    def _reassert(self, xid: int, monitor: Monitor, index: int,
+                  zones: list[Rect]) -> bool:
+        """Re-place a window if the WM's trailing configure moved it out."""
+        if self.watcher.drag is not None:
+            return False
+        place = self.placements.get(xid)
+        if place is None or place.zone_index != index:
+            return False
+        info = self.xw.info(xid)
+        if info is None or not (0 <= index < len(zones)):
+            return False
+        want = zones[index]
+        if abs(info.visible.x - want.x) > 8 or abs(info.visible.y - want.y) > 8:
+            self.snap(xid, monitor, index, zones=zones, info=info)
+        return False
+
+    # ------------------------------------------------------- keyboard actions
+    def snap_active_to_zone(self, index: int) -> bool:
+        """``Super+Alt+<n>`` - park the focused window in zone n."""
+        xid = self.xw.active()
+        if xid is None:
+            return False
+        info = self.xw.info(xid)
+        if info is None:
+            return False
+        mon = monitor_at(self.monitors, int(info.rect.cx), int(info.rect.cy))
+        if mon is None:
+            return False
+        zones = self.zones_px(mon)
+        if not (0 <= index < len(zones)):
+            return False
+        ok = self.snap(xid, mon, index, zones=zones, info=info)
+        if ok:  # brief flash of the overlay so the target is legible
+            self.overlay.show(mon, zones, index, info.title)
+            GLib.timeout_add(320, self.overlay.hide_all)
+        return ok
+
+    def cycle_active_zone(self, direction: int = 1) -> bool:
+        """Move the focused window to the next zone on its display."""
+        xid = self.xw.active()
+        if xid is None:
+            return False
+        info = self.xw.info(xid)
+        if info is None:
+            return False
+        mon = monitor_at(self.monitors, int(info.rect.cx), int(info.rect.cy))
+        if mon is None:
+            return False
+        zones = self.zones_px(mon)
+        if not zones:
+            return False
+        place = self.placements.get(xid)
+        cur = place.zone_index if place and place.monitor_key == mon.key else -1
+        nxt = (cur + direction) % len(zones)
+        ok = self.snap(xid, mon, nxt, zones=zones, info=info)
+        if ok:
+            self.overlay.show(mon, zones, nxt, info.title)
+            GLib.timeout_add(320, self.overlay.hide_all)
+        return ok
+
+    def move_active_monitor(self, direction: int = 1) -> bool:
+        """Send the focused window to the neighbouring display, same proportions."""
+        xid = self.xw.active()
+        if xid is None:
+            return False
+        info = self.xw.info(xid)
+        if info is None or not self.monitors:
+            return False
+        ordered = sorted(self.monitors, key=lambda m: m.geom.x)
+        cur = monitor_at(self.monitors, int(info.rect.cx), int(info.rect.cy))
+        if cur is None:
+            return False
+        i = ordered.index(cur)
+        j = max(0, min(len(ordered) - 1, i + direction))
+        if j == i:
+            return False
+        dst = ordered[j]
+        zones = self.zones_px(dst)
+        # Land in whichever zone of the target display matches its old position.
+        rel_x = (info.rect.cx - cur.work.x) / max(1, cur.work.w)
+        rel_y = (info.rect.cy - cur.work.y) / max(1, cur.work.h)
+        idx = self.zone_at(
+            dst,
+            int(dst.work.x + rel_x * dst.work.w),
+            int(dst.work.y + rel_y * dst.work.h),
+        )
+        if idx is None:
+            return False
+        return self.snap(xid, dst, idx, zones=zones, info=info)
+
+    # ------------------------------------------------------------- lifecycle
+    def forget_dead_windows(self) -> None:
+        """Drop placement memory for windows that no longer exist."""
+        alive = set(self.xw.client_list())
+        for xid in list(self.placements):
+            if xid not in alive:
+                del self.placements[xid]
+                self.xw.forget(xid)
+
+    def refresh_monitors(self) -> bool:
+        """Re-read displays; returns True when the topology changed."""
+        fresh = list_monitors()
+        if [m.key for m in fresh] == [m.key for m in self.monitors]:
+            return False
+        self.monitors = fresh
+        return True

@@ -1,0 +1,475 @@
+"""Command line interface.
+
+    fancy-zones run            start the daemon (what autostart runs)
+    fancy-zones status         what the daemon would see right now
+    fancy-zones monitors       list displays, keys and assigned layouts
+    fancy-zones layouts        list layouts
+    fancy-zones assign MON LAYOUT
+    fancy-zones snap [N]       snap the focused window into zone N (default 1)
+    fancy-zones probe          live drag detector, for diagnosing detection
+    fancy-zones doctor         environment sanity check
+    fancy-zones editor         graphical layout editor
+    fancy-zones autostart ...  install/remove the login autostart entry
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from Xlib import Xatom
+
+from .config import Config, config_path
+from .defaults import seed
+from .display import list_monitors
+from .xwin import XWin
+
+
+# --------------------------------------------------------------------- helpers
+def _print_monitors(cfg: Config) -> None:
+    monitors = list_monitors()
+    if not monitors:
+        print("no displays found")
+        return
+    for m in monitors:
+        layout = cfg.layout_for(m.key)
+        mark = "*" if m.primary else " "
+        zones = len(layout.zones) if layout else 0
+        print(f"{mark} {m.name:<10s} {m.geom.w:>5d}x{m.geom.h:<5d} "
+              f"@({m.geom.x:>5d},{m.geom.y:>4d})  work {m.work.w}x{m.work.h}")
+        print(f"    key     {m.key}")
+        if layout:
+            print(f"    layout  {layout.name}  ({zones} zones, gap {layout.gap})")
+            for i, z in enumerate(layout.zones, 1):
+                r = z.to_rect(m.work if layout.workarea_only else m.geom)
+                print(f"      {i}. {r.w:>5d}x{r.h:<5d} @({r.x:>5d},{r.y:>4d})  "
+                      f"{z.name or ''}")
+        else:
+            print("    layout  <none assigned>")
+
+
+def _resolve_monitor(cfg: Config, token: str):
+    monitors = list_monitors()
+    for m in monitors:
+        if token in (m.key, m.name):
+            return m
+    if token.isdigit() and 0 <= int(token) < len(monitors):
+        return monitors[int(token)]
+    return None
+
+
+# ----------------------------------------------------------------------- probe
+def cmd_probe(args) -> int:
+    """Show, live, whether a drag is being detected and which zone is targeted."""
+    from ._gi import GLib, Gtk
+
+    cfg = Config.load()
+    xw = XWin()
+    xw.select_events(key_events=True)
+    monitors = list_monitors()
+    seed(cfg, monitors)
+    cfg.save()
+
+    from .overlay import OverlaySet
+    from .watcher import DragWatcher
+
+    overlay = OverlaySet(cfg.settings.colors, cfg.settings.show_zone_numbers,
+                         cfg.settings.dim_others, xwin=xw)
+
+    def zones_for(mon):
+        layout = cfg.layout_for(mon.key)
+        if not layout:
+            return []
+        base = mon.work if layout.workarea_only else mon.geom
+        return [z.to_rect(base) for z in layout.zones]
+
+    last_line = [""]
+
+    def report(text: str) -> None:
+        if text != last_line[0]:
+            last_line[0] = text
+            print(text, flush=True)
+
+    watcher = DragWatcher(
+        xw, lambda: monitors, zones_for, trigger=cfg.settings.trigger,
+        on_start=lambda d: report(f"START  {d.info.key} on {d.monitor.name}"),
+        on_update=lambda d: report(
+            f"  move ptr={d.pointer} zone={d.highlight + 1 if d.highlight is not None else '-'} "
+            f"of {len(d.zones)}"
+        ),
+        on_end=lambda d, z: report(f"END    zone={z + 1 if z is not None else 'none'}"),
+    )
+
+    def drain():
+        from Xlib import X, XK
+
+        while xw.pending():
+            ev = xw.next_event()
+            watcher.handle_x_event(ev)
+            if ev.type == X.KeyPress:
+                code = xw.d.keycode_to_keysym(int(ev.detail), 0)
+                if XK.keysym_to_string(code) in ("q", "\x1b"):
+                    Gtk.main_quit()
+
+    GLib.io_add_watch(
+        xw.fd(), GLib.IO_IN | GLib.IO_HUP, lambda *_a: (drain(), True)[1]
+    )
+    GLib.timeout_add(8, lambda: (watcher.tick(), True)[1])
+    print(
+        f"probing on {', '.join(m.name for m in monitors)}\n"
+        f"trigger: hold {cfg.settings.trigger.upper()} and drag a window titlebar. "
+        "Press q to quit.",
+        flush=True,
+    )
+    Gtk.main()
+    return 0
+
+
+# ------------------------------------------------------------------------ doctor
+def cmd_doctor(_args) -> int:
+    problems: list[str] = []
+    notes: list[str] = []
+    print(f"platform      {sys.platform}")
+    print(f"python        {sys.version.split()[0]}")
+    if os.environ.get("WAYLAND_DISPLAY"):
+        notes.append("Wayland session detected - this tool needs X11")
+    if not os.environ.get("DISPLAY"):
+        problems.append("DISPLAY is not set")
+
+    try:
+        import Xlib  # noqa: F401
+    except ImportError:
+        problems.append("python3-xlib missing: sudo apt install python3-xlib")
+    try:
+        from ._gi import Gtk  # noqa: F401
+    except Exception as exc:
+        problems.append(f"PyGObject/GTK3 missing: sudo apt install python3-gi gir1.2-gtk-3.0 ({exc})")
+    try:
+        import cairo  # noqa: F401
+    except ImportError:
+        problems.append("pycairo missing: sudo apt install python3-cairo")
+
+    monitors = list_monitors()
+    print(f"display       {os.environ.get('DISPLAY', '-')}")
+    print(f"monitors      {len(monitors)}")
+    for m in monitors:
+        print(f"  - {m.label}   key={m.key}")
+    try:
+        xw = XWin()
+        # The WM names itself via the window in _NET_SUPPORTING_WM_CHECK.
+        wm_name = "unknown"
+        check = xw.root.get_full_property(
+            xw.d.intern_atom("_NET_SUPPORTING_WM_CHECK"), Xatom.WINDOW
+        )
+        if check and check.value:
+            win = xw.d.create_resource_object("window", int(check.value[0]))
+            nm = win.get_full_property(
+                xw.d.intern_atom("_NET_WM_NAME"), xw.d.intern_atom("UTF8_STRING")
+            )
+            if nm and nm.value:
+                wm_name = bytes(nm.value).decode("utf-8", "replace")
+        print(f"window mgr    {wm_name}")
+
+        supported = set()
+        sup = xw.root.get_full_property(xw.d.intern_atom("_NET_SUPPORTED"), Xatom.ATOM)
+        if sup and sup.value:
+            supported = {int(v) for v in sup.value}
+        if not xw.root.get_full_property(
+            xw.d.intern_atom("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW
+        ):
+            problems.append("no _NET_CLIENT_LIST_STACKING - WM lacks EWMH support")
+        moveresize = xw.d.intern_atom("_NET_MOVERESIZE_WINDOW")
+        if moveresize not in supported:
+            notes.append(
+                "WM does not advertise _NET_MOVERESIZE_WINDOW; "
+                "falls back to direct configure"
+            )
+        print(f"ewmh          {len(supported)} supported atoms")
+        rgba = None
+        try:
+            from ._gi import Gdk
+
+            screen = Gdk.Screen.get_default()
+            rgba = screen.get_rgba_visual() is not None if screen else False
+        except Exception:
+            pass
+        print(f"compositing   {'yes (RGBA overlay)' if rgba else 'unknown'}")
+    except Exception as exc:
+        problems.append(f"cannot open X display: {exc}")
+
+    cfg = Config.load()
+    print(f"config        {config_path()}")
+    print(f"layouts       {len(cfg.layouts)}, assigned monitors {len(cfg.monitors)}")
+    for m in monitors:
+        if not cfg.layout_for(m.key):
+            problems.append(f"{m.name} has no layout assigned (run: fancy-zones seed)")
+
+    for n in notes:
+        print(f"note          {n}")
+    for p in problems:
+        print(f"PROBLEM       {p}")
+    print("\nOK" if not problems else f"\n{len(problems)} problem(s)")
+    return 0 if not problems else 1
+
+
+# --------------------------------------------------------------------- autostart
+AUTOSTART = """[Desktop Entry]
+Type=Application
+Name=Fancy Zones
+Comment=Custom window zones for X11 desktops
+Exec={exec}
+Icon=preferences-system-windows
+Terminal=false
+X-GNOME-Autostart-enabled=true
+"""
+
+
+def cmd_autostart(args) -> int:
+    dest = Path.home() / ".config" / "autostart" / "fancy-zones.desktop"
+    if args.action == "remove":
+        if dest.exists():
+            dest.unlink()
+            print(f"removed {dest}")
+        return 0
+    root = Path(__file__).resolve().parent.parent
+    entry = AUTOSTART.format(
+        exec=f"{sys.executable} -m fancyzones run"
+        if os.environ.get("VIRTUAL_ENV")
+        else f"/usr/bin/env python3 -m fancyzones run"
+    )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(entry)
+    print(f"wrote {dest}\n(project: {root})")
+    return 0
+
+
+# ------------------------------------------------------------------ test window
+def cmd_test_window(args) -> int:
+    """Map a plain window so tools/ tests can drag it around."""
+    from Xlib import X, Xatom
+
+    xw = XWin()
+    w = xw.root.create_window(
+        x=args.x, y=args.y, width=args.w, height=args.h, border_width=0,
+        depth=xw.screen.root_depth,
+        background_pixel=xw.screen.white_pixel,
+        event_mask=X.ExposureMask | X.StructureNotifyMask | X.ButtonPressMask,
+        override_redirect=False,
+    )
+    w.set_wm_name(args.title)
+    w.set_wm_class("fztest", "Fztest")
+    w.change_property(
+        xw.d.intern_atom("WM_PROTOCOLS"), 4, 32,
+        [xw.d.intern_atom("WM_DELETE_WINDOW")],
+    )
+    hints = bytearray(40)
+    hints[0] = 1  # USPosition
+    for off, val in ((4, args.x), (8, args.y)):
+        hints[off : off + 4] = int(val).to_bytes(4, "little", signed=True)
+    w.change_property(xw.d.intern_atom("WM_NORMAL_HINTS"),
+                      xw.d.intern_atom("WM_SIZE_HINTS"), 32, bytes(hints))
+    w.map()
+    xw.d.flush()
+    print(f"test window {hex(int(w.id))} title={args.title!r} "
+          f"at ({args.x},{args.y}) {args.w}x{args.h}; Ctrl-C to close")
+    try:
+        deadline = time.time() + args.seconds
+        while time.time() < deadline:
+            xw.d.next_event()
+    except KeyboardInterrupt:
+        pass
+    w.destroy()
+    xw.d.flush()
+    return 0
+
+
+# ------------------------------------------------------------------------- main
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="fancy-zones", description="FancyZones-style zones for X11 desktops"
+    )
+    sub = p.add_subparsers(dest="cmd")
+
+    sp = sub.add_parser("run", help="start the daemon")
+    sp.add_argument("-v", "--verbose", action="store_true")
+    sp.set_defaults(func=lambda a: _run(a))
+
+    sp = sub.add_parser("status", help="show monitors and layouts")
+    sp.set_defaults(func=lambda a: _status(a))
+
+    sp = sub.add_parser("monitors", help="list displays with their config keys")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=lambda a: _monitors(a))
+
+    sp = sub.add_parser("layouts", help="list layouts")
+    sp.set_defaults(func=lambda a: _layouts(a))
+
+    sp = sub.add_parser("assign", help="assign a layout to a display")
+    sp.add_argument("monitor", help="display name, key or index")
+    sp.add_argument("layout", help="layout name")
+    sp.set_defaults(func=lambda a: _assign(a))
+
+    sp = sub.add_parser("seed", help="create stock layouts for every display")
+    sp.set_defaults(func=lambda a: _seed(a))
+
+    sp = sub.add_parser("snap", help="snap the focused window into a zone")
+    sp.add_argument("zone", nargs="?", type=int, default=1)
+    sp.add_argument("--monitor", default=None)
+    sp.set_defaults(func=lambda a: _snap(a))
+
+    sp = sub.add_parser("probe", help="live drag detection diagnostics")
+    sp.set_defaults(func=cmd_probe)
+
+    sp = sub.add_parser("doctor", help="check the environment")
+    sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("editor", help="graphical layout editor")
+    sp.set_defaults(func=lambda a: _editor(a))
+
+    sp = sub.add_parser("config", help="print the config file path")
+    sp.set_defaults(func=lambda a: print(config_path()) or 0)
+
+    sp = sub.add_parser("autostart", help="install/remove login autostart")
+    sp.add_argument("action", choices=["install", "remove"], nargs="?", default="install")
+    sp.set_defaults(func=cmd_autostart)
+
+    sp = sub.add_parser("test-window", help="map a throwaway window for testing")
+    sp.add_argument("--x", type=int, default=2300)
+    sp.add_argument("--y", type=int, default=1400)
+    sp.add_argument("--w", type=int, default=900)
+    sp.add_argument("--h", type=int, default=600)
+    sp.add_argument("--title", default="fancy-zones test window")
+    sp.add_argument("--seconds", type=float, default=120.0)
+    sp.set_defaults(func=cmd_test_window)
+    return p
+
+
+def _run(args) -> int:
+    from .app import App
+
+    return App(verbose=args.verbose).run()
+
+
+def _status(args) -> int:
+    cfg = Config.load()
+    _print_monitors(cfg)
+    s = cfg.settings
+    print(f"\ntrigger       hold {s.trigger.upper()} while dragging"
+          if s.trigger != "none" else "\ntrigger       always on drag")
+    print(f"overlay       {'on' if s.show_overlay_on_drag else 'off'}"
+          f", numbers={'on' if s.show_zone_numbers else 'off'}")
+    print(f"swap on drop  {'yes' if s.swap_on_drop else 'no'}")
+    print(f"hotkeys       {'on' if s.enable_hotkeys else 'off'} "
+          f"({s.hotkeys.get('zone_prefix')}1-{s.hotkeys.get('zone_prefix')}9)")
+    return 0
+
+
+def _monitors(args) -> int:
+    monitors = list_monitors()
+    if args.json:
+        print(json.dumps([m.to_json() for m in monitors], indent=2))
+    else:
+        for m in monitors:
+            print(m.label, "|", m.key)
+    return 0
+
+
+def _layouts(args) -> int:
+    cfg = Config.load()
+    if not cfg.layouts:
+        print("no layouts yet - run: fancy-zones seed")
+    for name, lay in sorted(cfg.layouts.items()):
+        used = [k for k, v in cfg.monitors.items() if v == name]
+        suffix = f"  -> {', '.join(used)}" if used else ""
+        print(f"{name:<40s} {len(lay.zones):>2d} zones gap={lay.gap}{suffix}")
+    return 0
+
+
+def _assign(args) -> int:
+    cfg = Config.load()
+    mon = _resolve_monitor(cfg, args.monitor)
+    if mon is None:
+        print(f"unknown display {args.monitor!r}; try: fancy-zones monitors")
+        return 2
+    if args.layout not in cfg.layouts:
+        print(f"unknown layout {args.layout!r}; try: fancy-zones layouts")
+        return 2
+    cfg.monitors[mon.key] = args.layout
+    cfg.save()
+    print(f"{mon.key} -> {args.layout}")
+    return 0
+
+
+def _seed(args) -> int:
+    cfg = Config.load()
+    changed = seed(cfg, list_monitors())
+    cfg.save()
+    print("added stock layouts" if changed else "all displays already have layouts")
+    _print_monitors(cfg)
+    return 0
+
+
+def _snap(args) -> int:
+    """One-shot snap; used by scripts and for testing without the daemon."""
+    from ._gi import GLib, Gtk
+
+    from .engine import Engine
+    from .overlay import OverlaySet
+
+    cfg = Config.load()
+    xw = XWin()
+    overlay = OverlaySet(cfg.settings.colors, cfg.settings.show_zone_numbers,
+                         cfg.settings.dim_others, xwin=xw)
+    eng = Engine(cfg, xw, overlay)
+    mon = _resolve_monitor(cfg, args.monitor) if args.monitor else None
+    if args.monitor and mon is None:
+        print(f"unknown display {args.monitor!r}")
+        return 2
+    if mon is None:
+        rc = eng.snap_active_to_zone(max(0, args.zone - 1))
+    else:
+        xid = xw.active()
+        rc = bool(xid) and eng.snap(xid, mon, max(0, args.zone - 1))
+    print("snapped" if rc else "nothing snapped (is a window focused?)")
+    if rc:  # let the overlay flash finish before exiting
+        def _quit():
+            overlay.hide_all()
+            Gtk.main_quit()
+            return False
+
+        GLib.timeout_add(360, _quit)
+        Gtk.main()
+    return 0 if rc else 1
+
+
+def _editor(args) -> int:
+    try:
+        from .editor import run_editor
+    except ImportError:
+        print("The layout editor is not built yet.\n"
+              "Edit zones in ~/.config/fancy-zones/config.json for now "
+              "(see README.md).")
+        return 1
+    return run_editor()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    try:
+        return int(args.func(args) or 0)
+    except KeyboardInterrupt:
+        print()
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

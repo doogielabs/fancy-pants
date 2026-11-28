@@ -1,0 +1,97 @@
+# Platform notes: X11 + Cinnamon/Muffin 6.6
+
+Hard-won behaviour of this stack, recorded so nobody re-derives it (or crashes
+the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3.
+
+## Never do this
+
+* **Do not map or destroy the Composite overlay window**
+  (`XCompositeGetOverlayWindow`). It belongs to the compositor. A probe that
+  mapped it and then destroyed it took Cinnamon down with it:
+
+  ```
+  muffin-WARNING: STACK_OP_REMOVE: window 0x228 not in stack
+  Gdk-WARNING: cinnamon received an X Window System error ... BadWindow
+               (request_code 138 (XFIXES) minor_code 21)
+  ```
+
+  There is no safe way for a client to use it. Verify on-screen rendering with
+  `gnome-screenshot` instead (`tools/check_overlay.py` does exactly that).
+* Do not configure windows with negative or enormous sizes while probing; clamp
+  first. A bad fallback once flung a window to `(1080, 0)` and worse is possible.
+* Do not move the user's real windows in tests. Tests create their own windows
+  and destroy them.
+
+## Moving windows
+
+* `_NET_MOVERESIZE_WINDOW`: **the ClientMessage's `window` field must be the
+  target client**, even though the SendEvent *destination* is the root window.
+  Set both to root and the WM silently ignores you. This cost hours.
+* Muffin treats the coordinates as the **frame** position but sizes the
+  **client**. So placing a window so its visible bounds fill a zone means
+  requesting `height = zone.h - top_extent`.
+* The request is **asynchronous**: the WM applies it on its own main loop. Poll
+  for the result (`XWin.await_rect`) instead of reading geometry once after the
+  flush.
+* Muffin **refuses** `_NET_MOVERESIZE_WINDOW` entirely for windows it decorates
+  without reparenting (they are direct children of root yet report
+  `_NET_FRAME_EXTENTS`). `wmctrl -e` fails on these too. Direct
+  `XConfigureWindow` works, with the client placed at
+  `(target.x + left, target.y + top)` and sized `target - decoration`.
+* After a drag release, Muffin applies its own trailing configure. Snapping
+  immediately gets clobbered, so the engine waits ~70 ms, snaps, then re-asserts
+  once at ~180 ms (`Engine._apply_drop` / `_reassert`).
+
+## Geometry
+
+* Cinnamon's frames are bigger than their client by the decoration **and**
+  invisible resize borders: measured `+20 px` wide, `+50 px` tall, with the
+  client at offset `(10, 40)` inside the frame while `_NET_FRAME_EXTENTS`
+  reports only `(0, 0, 32, 0)`.
+* Therefore two rectangles matter:
+  * **client rect** - what `XGetGeometry` sums up the parent chain to;
+  * **visible rect** - client expanded by `_NET_FRAME_EXTENTS`; this is what a
+    zone should fill, and what hit-tests and comparisons use.
+* `Display.translate_coords()` in python-xlib does not behave as named here.
+  Root coordinates are computed by walking parents and summing configure
+  offsets (`XWin.rect_in_root`).
+* `_NET_FRAME_EXTENTS` can contain junk (negative values). Clamp it.
+
+## Detecting a drag the WM owns
+
+While Muffin moves a window it holds an active pointer grab, so button and
+motion events go to the WM, never to us. What still works:
+
+* `ConfigureNotify` for **frame** windows, via `SubstructureNotifyMask` on root;
+* `QueryPointer`, which keeps reporting the held button even during a grab.
+
+A drag is inferred from three signals agreeing: button 1 logically down, a frame
+moved within the last ~200 ms, and the pointer inside that window's decoration
+(titlebar included). Events arrive with `ev.window` as a python-xlib `Window`
+object, not an int.
+
+## Overlays
+
+* A normal managed toplevel gets gravity-shifted: asking for `y=1325` produced
+  `y=1285` (the invisible border). Use `Gtk.WindowType.POPUP`, which is
+  override-redirect and lands exactly where asked, then raise it each update.
+* `set_no_show_all(True)` also defeats an explicit `show_all()`; call `show()`
+  (and `realize()`) explicitly.
+* Click-through comes from an empty input shape:
+  `window.input_shape_combine_region(cairo.Region())`. Verify with the SHAPE
+  extension, kind `ShapeInput` (= 2), expecting zero rectangles.
+* `Gdk.Window.move_resize()` takes 4 arguments here, not 5.
+* GTK3 exposes `monitors-changed` on `GdkScreen`, not `GdkDisplay`.
+
+## Traps that bit the test harness
+
+* `Gtk.main_iteration()` **blocks** when the queue is empty. Drain with
+  `while Gtk.events_pending(): Gtk.main_iteration_do(False)`.
+* `Xlib.Xatom` has no `UTF8_STRING` on this build; intern it.
+* python-xlib has no `Display.keysym_to_string`; use `Xlib.XK.keysym_to_string`.
+* `gnome-screenshot` on Cinnamon falls back to grabbing the root window
+  (Cinnamon does not implement GNOME Shell's screenshot D-Bus API), so ordinary
+  application windows are absent from captures. Pixel tests must account for
+  that; take two baselines to also exclude live content such as video.
+* `pkill -f fancyzones` kills the shell running it, because the pattern matches
+  the shell's own command line. Use a bracketed pattern or kill by PID.
