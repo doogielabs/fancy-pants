@@ -153,3 +153,88 @@ def rect_containing(zones: list[Rect], px: int, py: int) -> int | None:
         if zones[i].contains(px, py):
             return i
     return None
+
+
+def bounding_box(rects: list[Rect]) -> Rect:
+    """Smallest rectangle covering all of ``rects`` (empty rect if none)."""
+    if not rects:
+        return Rect(0, 0, 0, 0)
+    x1 = min(r.x for r in rects)
+    y1 = min(r.y for r in rects)
+    x2 = max(r.right for r in rects)
+    y2 = max(r.bottom for r in rects)
+    return Rect(x1, y1, max(0, x2 - x1), max(0, y2 - y1))
+
+
+def _closest_border(coords, p_perp: int, p_along: int,
+                    tolerance: int, overlap_frac: float):
+    """Scan one axis for the border nearest the pointer.
+
+    ``coords`` holds each zone as ``(start, end, start2, end2)`` where the first
+    pair runs perpendicular to the borders being tested and the second pair runs
+    along them. Returns ``(distance, index_a, index_b)``.
+    """
+    best = None
+    n = len(coords)
+    for i in range(n):
+        for j in range(i + 1, n):
+            for first, second in ((i, j), (j, i)):
+                s_a, e_a, a_lo, a_hi = coords[first]
+                s_b, e_b, b_lo, b_hi = coords[second]
+                # The pair must actually be neighbours: their edges nearly
+                # touch, so two zones at opposite ends of the display never
+                # combine just because a border between them exists.
+                gap = s_b - e_a
+                if not (-2 <= gap <= max(2, tolerance)):
+                    continue
+                border = (e_a + s_b) / 2.0
+                if abs(border - p_perp) > tolerance:
+                    continue
+                # They must share a real stretch of that edge, and the pointer
+                # must be level with it: touching at a corner is not a border.
+                overlap = min(a_hi, b_hi) - max(a_lo, b_lo)
+                shortest = min(a_hi - a_lo, b_hi - b_lo)
+                if overlap < max(24, overlap_frac * shortest):
+                    continue
+                if not (max(a_lo, b_lo) <= p_along < min(a_hi, b_hi)):
+                    continue
+                dist = abs(border - p_perp)
+                if best is None or dist < best[0]:
+                    best = (dist, i, j)
+    return best
+
+
+def span_pair(zones: list[Rect], px: int, py: int, tolerance: int = 26,
+              overlap_frac: float = 0.25) -> tuple[int, int] | None:
+    """The two zones whose shared border the pointer is sitting on.
+
+    FancyZones has no equivalent - Windows only tiles whole zones. Here,
+    hovering *on* the line between two neighbours means "give me both", which
+    turns a fine grid into a wide column without designing a second layout.
+
+    A pair qualifies when it is genuinely adjacent (their edges are within
+    ``tolerance`` of each other), the pointer is inside one of them and within
+    ``tolerance`` of the border between them, and they share a meaningful length
+    of that edge. The nearest border wins, so crossing a line flips cleanly from
+    one zone to the merged pair.
+    """
+    if len(zones) < 2 or tolerance <= 0:
+        return None
+    # The pointer has to be *at* the border, which includes the narrow gap
+    # between two zones - releasing inside it should still span.
+    slop = max(2, tolerance // 4)
+    if not any(z.contains(px, py, slop=slop) for z in zones):
+        return None
+    vertical = [(r.x, r.right, r.y, r.bottom) for r in zones]     # | borders
+    horizontal = [(r.y, r.bottom, r.x, r.right) for r in zones]   # - borders
+    candidates = [
+        c for c in (
+            _closest_border(vertical, px, py, tolerance, overlap_frac),
+            _closest_border(horizontal, py, px, tolerance, overlap_frac),
+        ) if c is not None
+    ]
+    if not candidates:
+        return None
+    _, i, j = min(candidates)
+    return (i, j)
+

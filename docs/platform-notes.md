@@ -38,6 +38,12 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   `_NET_FRAME_EXTENTS`). `wmctrl -e` fails on these too. Direct
   `XConfigureWindow` works, with the client placed at
   `(target.x + left, target.y + top)` and sized `target - decoration`.
+* **A request the WM accepts can still be a few pixels wrong.** Muffin places the
+  client 40 px inside its frame while `_NET_FRAME_EXTENTS` claims 32, so asking
+  for a zone and believing the reply leaves the window ~8 px low. Never treat an
+  accepted request as done: measure the resulting *visible* rect and re-request
+  shifted by the observed error (`XWin._settle`). That is what removed the
+  "occasionally slightly off" behaviour, and it converges in one correction.
 * After a drag release, Muffin applies its own trailing configure. Snapping
   immediately gets clobbered, so the engine waits ~70 ms, snaps, then re-asserts
   once at ~180 ms (`Engine._apply_drop` / `_reassert`).
@@ -82,6 +88,20 @@ object, not an int.
   extension, kind `ShapeInput` (= 2), expecting zero rectangles.
 * `Gdk.Window.move_resize()` takes 4 arguments here, not 5.
 * GTK3 exposes `monitors-changed` on `GdkScreen`, not `GdkDisplay`.
+
+## Grabbing keys
+
+* `XGrabKey` refusal arrives as an **asynchronous BadAccess**, so a `try/except`
+  around the call never fires. Install `Display.set_error_handler(fn)` - note it
+  takes **two** arguments, `(error, request)` - and inspect what came back after
+  a `sync()`. Without this, a binding already owned by Cinnamon fails silently.
+* Grabbing the same key from the **same client** is legal and simply replaces the
+  grab, so testing "is my binding held?" needs a second connection.
+* `keysym_to_keycode()` returns **0** for a keysym your keyboard does not have,
+  and keycode 0 means *any key* to `XGrabKey`. Always reject a zero keycode, or
+  every keystroke with those modifiers triggers the action.
+* Never grab with **no modifiers**: it hides that key from every application. A
+  mis-set prefix such as `"none"` would otherwise eat the number row.
 
 ## Traps that bit the test harness
 

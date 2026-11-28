@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from Xlib import X, XK
+from Xlib import X, XK, error
 
 from .config import Config
 from .xwin import XWin
@@ -96,19 +96,36 @@ class Hotkeys:
             self._grab(ks, mods, action, label=spec)
 
     def _grab(self, keysym: int, mods: int, action: str, label: str = "") -> bool:
+        if not mods:
+            # A root-window grab with no modifiers hides that key from every
+            # application: a mis-set prefix such as "none" would silently eat
+            # the number row. Refuse rather than break the keyboard.
+            self.failed.append(f"{label or action}: needs at least one modifier")
+            return False
         keycode = self.xw.d.keysym_to_keycode(keysym)
         if not keycode:
+            # Keycode 0 means "any key" to XGrabKey, which would make every
+            # keystroke with these modifiers fire the action. Never grab that.
             self.failed.append(f"{label or action}: no key on this keyboard")
             return False
-        # Grab with each lock-key combination so Caps/Num Lock cannot break it.
-        for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-            try:
-                self.xw.root.grab_key(
-                    keycode, mods | extra, True, X.GrabModeAsync, X.GrabModeAsync
-                )
-            except Exception:
-                self.failed.append(f"{label or action}: grab refused (already taken?)")
-                return False
+        combos = (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask)
+        self.xw.drain_x_errors()          # clear anything already in flight
+        for extra in combos:
+            self.xw.root.grab_key(
+                keycode, mods | extra, True, X.GrabModeAsync, X.GrabModeAsync
+            )
+        # XGrabKey reports refusal asynchronously, so a plain try/except can
+        # never see it: check what the server actually said.
+        refused = [e for e in self.xw.drain_x_errors()
+                   if isinstance(e, error.BadAccess)]
+        if len(refused) >= len(combos):
+            self.failed.append(f"{label or action}: grab refused (bound elsewhere?)")
+            return False
+        if refused:
+            # Only some lock-key variants are taken; the plain binding works.
+            self.failed.append(
+                f"{label or action}: partly bound ({len(refused)}/{len(combos)} refused)"
+            )
         self.by_keycode[keycode] = (mods, action)
         self.grabbed.append((keycode, mods))
         return True

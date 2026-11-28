@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from .config import Config, Layout
 from ._gi import GLib
 from .display import Monitor, list_monitors, monitor_at
-from .geometry import Rect
+from .geometry import Rect, bounding_box
 from .overlay import OverlaySet
 from .watcher import Drag, DragWatcher
 from .xwin import WindowInfo, XWin
@@ -28,9 +28,15 @@ class Placement:
 
     xid: int
     monitor_key: str
-    zone_index: int
+    #: Zone(s) it fills - two entries when it was dropped on their border.
+    zones: tuple[int, ...]
     rect: Rect                      # where we put it
     restore_rect: Rect | None = None  # geometry before the first snap
+
+    @property
+    def zone_index(self) -> int:
+        """The primary zone, or the left/top one of a spanning pair."""
+        return self.zones[0] if self.zones else -1
 
 
 @dataclass
@@ -38,6 +44,7 @@ class EngineState:
     dragging: bool = False
     monitor: Monitor | None = None
     zone: int | None = None
+    span: tuple[int, int] | None = None
     window: str = ""
 
 
@@ -60,7 +67,15 @@ class Engine:
             on_start=self._on_drag_start,
             on_update=self._on_drag_update,
             on_end=self._on_drag_end,
+            allow_spanning=cfg.settings.zone_spanning,
+            span_px=cfg.settings.span_tolerance_px,
         )
+
+    def apply_settings(self) -> None:
+        """Push settings that the watcher holds by value (after a reload)."""
+        self.watcher.trigger = self.cfg.settings.trigger
+        self.watcher.allow_spanning = self.cfg.settings.zone_spanning
+        self.watcher.span_px = self.cfg.settings.span_tolerance_px
 
     # -------------------------------------------------------------- geometry
     def layout_for(self, monitor: Monitor) -> Layout | None:
@@ -113,10 +128,31 @@ class Engine:
         remember: bool = True,
     ) -> bool:
         """Place a window into ``index`` of ``monitor``."""
+        return self.snap_zones(xid, monitor, (index,), zones, info, remember)
+
+    def snap_zones(
+        self,
+        xid: int,
+        monitor: Monitor,
+        indices: tuple[int, ...],
+        zones: list[Rect] | None = None,
+        info: WindowInfo | None = None,
+        remember: bool = True,
+        swap: bool = True,
+    ) -> bool:
+        """Place a window into one zone, or into two merged by their border.
+
+        A span is not a special kind of placement afterwards: the window simply
+        fills the bounding box of the pair, and we remember both indices so the
+        occupant can be found (and swapped) from either one.
+        """
         zones = zones or self.zones_px(monitor)
-        if not zones or not (0 <= index < len(zones)):
+        indices = tuple(sorted(set(indices)))
+        if not zones or not indices:
             return False
-        target = zones[index]
+        if any(not (0 <= i < len(zones)) for i in indices):
+            return False
+        target = bounding_box([zones[i] for i in indices])
         info = info or self.xw.info(xid)
         if info is None:
             return False
@@ -128,7 +164,10 @@ class Engine:
         if self.xw.is_maximized(xid):
             self.xw.unmaximize(xid)
 
-        self._swap_if_needed(xid, monitor, index, target)
+        # Dropping onto an occupied zone swaps the two windows - except when we
+        # are only re-asserting a placement we already made.
+        if swap:
+            self._swap_if_needed(xid, monitor, indices, target)
 
         frame = info.frame
         self._placing = True
@@ -144,19 +183,19 @@ class Engine:
             self.placements[xid] = Placement(
                 xid=xid,
                 monitor_key=monitor.key,
-                zone_index=index,
+                zones=indices,
                 rect=target,
                 # Remember what the user saw before the snap, so undo is exact.
                 restore_rect=(prev.restore_rect if prev else info.visible),
             )
         return True
 
-    def _swap_if_needed(self, xid: int, monitor: Monitor, index: int,
+    def _swap_if_needed(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
                         target: Rect) -> None:
         """FancyZones behaviour: dropping onto an occupied zone swaps."""
         if not self.cfg.settings.swap_on_drop:
             return
-        other = self.window_in_zone(monitor, index, exclude=xid)
+        other = self.window_in_zones(monitor, indices, exclude=xid)
         if other is None:
             return
         mine = self.placements.get(xid)
@@ -171,32 +210,40 @@ class Engine:
         self.placements[other.xid] = Placement(
             xid=other.xid,
             monitor_key=mine.monitor_key if mine else monitor.key,
-            zone_index=mine.zone_index if mine else -1,
+            zones=mine.zones if mine else (-1,),
             rect=dest,
             restore_rect=other_place.restore_rect if other_place else None,
         )
 
-    def window_in_zone(
-        self, monitor: Monitor, index: int, exclude: int | None = None
+    def window_in_zones(
+        self, monitor: Monitor, indices: tuple[int, ...],
+        exclude: int | None = None
     ) -> WindowInfo | None:
-        """A different window currently parked in this zone."""
+        """A different window currently parked in one of these zones."""
         zones = self.zones_px(monitor)
-        if not (0 <= index < len(zones)):
-            return None
-        zone = zones[index]
         for xid, place in self.placements.items():
             if xid == exclude or place.monitor_key != monitor.key:
                 continue
-            if place.zone_index != index:
+            if not set(indices) & set(place.zones):
                 continue
             info = self.xw.info(xid)
             if info is None:
                 continue
             # Only swap when it still really sits there (not moved away by hand).
             vis = info.visible
-            if abs(vis.x - zone.x) <= 60 and abs(vis.y - zone.y) <= 60:
-                return info
+            for index in indices:
+                if not (0 <= index < len(zones)):
+                    continue
+                zone = zones[index]
+                if abs(vis.x - zone.x) <= 60 and abs(vis.y - zone.y) <= 60:
+                    return info
         return None
+
+    def window_in_zone(
+        self, monitor: Monitor, index: int, exclude: int | None = None
+    ) -> WindowInfo | None:
+        """A different window currently parked in this zone."""
+        return self.window_in_zones(monitor, (index,), exclude)
 
     def restore(self, xid: int | None = None) -> bool:
         """Undo the last snap (``Super+Alt+U``)."""
@@ -216,53 +263,64 @@ class Engine:
             return
         self.state = EngineState(
             dragging=True, monitor=drag.monitor, zone=drag.highlight,
-            window=drag.info.key,
+            span=drag.span, window=drag.info.key,
         )
-        self.overlay.show(
-            drag.monitor, drag.zones, drag.highlight, drag.info.title
-        )
+        self.overlay.show(drag.monitor, drag.zones, drag.highlight,
+                          drag.info.title, drag.span)
 
     def _on_drag_update(self, drag: Drag) -> None:
         self.state.zone = drag.highlight
-        self.overlay.show(drag.monitor, drag.zones, drag.highlight, drag.info.title)
+        self.state.span = drag.span
+        self.overlay.show(drag.monitor, drag.zones, drag.highlight,
+                          drag.info.title, drag.span)
 
     def _on_drag_end(self, drag: Drag, zone_index: int | None) -> None:
         self.overlay.hide_all()
         self.state = EngineState()
-        if zone_index is None:
+        indices = drag.target_zones
+        if not indices:
             return
         px, py = drag.pointer
         mon = monitor_at(self.monitors, px, py) or drag.monitor
         # Muffin finishes its own move a moment after the button goes up, which
         # would clobber an immediate snap. Wait for it to quiesce, place the
-        # window, then re-assert once in case a late configure still lands.
+        # window, then re-assert twice in case a late configure still lands.
         GLib.timeout_add(
             70,
-            lambda: self._apply_drop(drag.xid, mon, zone_index, drag.zones),
+            lambda: self._apply_drop(drag.xid, mon, indices, drag.zones),
         )
 
-    def _apply_drop(self, xid: int, monitor: Monitor, index: int,
+    def _apply_drop(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
                     zones: list[Rect]) -> bool:
         if self.watcher.drag is not None:
             return False          # a new drag started; leave the WM alone
-        self.snap(xid, monitor, index, zones=zones)
-        GLib.timeout_add(180, lambda: self._reassert(xid, monitor, index, zones))
+        self.snap_zones(xid, monitor, indices, zones=zones)
+        for delay in (180, 420):
+            GLib.timeout_add(
+                delay, lambda: self._reassert(xid, monitor, indices, zones)
+            )
         return False
 
-    def _reassert(self, xid: int, monitor: Monitor, index: int,
+    def _reassert(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
                   zones: list[Rect]) -> bool:
         """Re-place a window if the WM's trailing configure moved it out."""
         if self.watcher.drag is not None:
             return False
+        want_indices = tuple(sorted(set(indices)))
         place = self.placements.get(xid)
-        if place is None or place.zone_index != index:
-            return False
+        if place is None or place.zones != want_indices:
+            return False          # the user has since put it somewhere else
         info = self.xw.info(xid)
-        if info is None or not (0 <= index < len(zones)):
+        if info is None:
             return False
-        want = zones[index]
-        if abs(info.visible.x - want.x) > 8 or abs(info.visible.y - want.y) > 8:
-            self.snap(xid, monitor, index, zones=zones, info=info)
+        want = bounding_box([zones[i] for i in want_indices if 0 <= i < len(zones)])
+        got = info.visible
+        # A few pixels off reads to the user as "it missed", so insist on a
+        # close fit rather than only correcting a gross displacement.
+        if max(abs(got.x - want.x), abs(got.y - want.y),
+               abs(got.w - want.w), abs(got.h - want.h)) > 3:
+            self.snap_zones(xid, monitor, want_indices, zones=zones, info=info,
+                            swap=False)
         return False
 
     # ------------------------------------------------------- keyboard actions

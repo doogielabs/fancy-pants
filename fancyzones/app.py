@@ -187,7 +187,7 @@ class App:
         self.cfg.layouts = fresh.layouts
         self.cfg.monitors = fresh.monitors
         self.engine.cfg = self.cfg
-        self.engine.watcher.trigger = self.cfg.settings.trigger
+        self.engine.apply_settings()
         self.overlay.refresh_style(
             self.cfg.settings.colors,
             self.cfg.settings.show_zone_numbers,

@@ -15,6 +15,7 @@ Working and tested against the live display:
 | Feature | State |
 | --- | --- |
 | Drag a window into a zone (Shift held) | tested, pixel-exact |
+| Drop on a border to span two zones | tested, pixel-exact |
 | Per-monitor custom layouts | works |
 | Overlay with zone numbers and highlight | tested: geometry exact, click-through |
 | Swap two zoned windows by dropping on each other | tested, pixel-exact |
@@ -59,6 +60,13 @@ Hold **Shift** and start dragging any window: the display lights up with your
 zones, the one under the cursor highlights, and releasing drops the window into
 it. Releasing outside every zone leaves the window where you put it. Drop a
 zoned window onto another zoned window's zone and they swap.
+
+**Drop on the line between two zones and the window takes both.** While you hover
+within 26 px of a shared edge, both zones light up with a thick outline around the
+area you will get, so it is visible before you let go. It works for any pair that
+actually shares that edge - two columns, two rows, or a small tile beside a big
+one - which is how you get a wide window out of a fine grid without designing a
+second layout. Tune `settings.span_tolerance_px` (0 turns it off).
 
 Defaults, all changeable in `~/.config/fancy-zones/config.json`:
 
@@ -111,7 +119,10 @@ python3 -m fancyzones status
 ```json
 {
   "version": 1,
-  "settings": { "trigger": "shift", "gap": 8, "show_overlay_on_drag": true },
+  "settings": {
+    "trigger": "shift", "gap": 8, "show_overlay_on_drag": true,
+    "zone_spanning": true, "span_tolerance_px": 26
+  },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {
       "gap": 8, "margin": 0, "workarea_only": true,
@@ -135,15 +146,20 @@ neighbouring zones; `margin` insets everything from the display edge;
 ## Testing
 
 ```bash
-./tools/test_drag.py            # 14 assertions against the live WM
+./tools/test_geometry.py        # spanning rules - pure maths, no display needed
+./tools/test_drag.py placement  # exact fit in every zone of every display
+./tools/test_drag.py            # everything, including simulated drags
+./tools/test_editor.py          # the editor's editing model and save round-trip
 ./tools/check_overlay.py        # does the overlay paint where it should
 python3 -m fancyzones doctor    # environment
 python3 -m fancyzones probe     # live detector output; press q to quit
 ```
 
-`test_drag.py` drives a real drag with the XTEST extension, so it **takes over
-your mouse** for a couple of seconds and moves windows it creates itself (it
-never touches yours). Scenarios: `math`, `keyboard`, `drag`, `swap`.
+`test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
+`span`. The first two never touch the pointer and only move windows they create.
+`drag`, `swap` and `span` drive a real drag with the XTEST extension, so they
+**take over your mouse** for a couple of seconds; `keyboard` moves whatever window
+is focused. None of them ever move a window they did not create.
 
 ## How it works
 
@@ -159,8 +175,16 @@ Placement is the fiddly part: Muffin positions by **frame** but sizes by
 moves asynchronously, and refuses EWMH moves outright for windows it decorates
 without reparenting. `XWin.move_resize` tries each interpretation, keeps the one
 that reproduces the requested *visible* rectangle, falls back to configuring the
-frame, and remembers which route worked per window. Full details in
+frame, and remembers which route worked per window. It then measures the result
+and corrects the residual: a WM's idea of the frame rarely agrees pixel-for-pixel
+with the decoration it reports - Muffin puts the client 40 px inside a frame
+whose `_NET_FRAME_EXTENTS` claims 32 - so even an accepted request can land a
+window a few pixels low. Full details in
 [docs/platform-notes.md](docs/platform-notes.md).
+
+Spanning is deliberately not stored as a zone: the window just fills the bounding
+box of the pair, and both indices are remembered, so the occupant can be found
+from either side and undo works as usual.
 
 ## Layout
 

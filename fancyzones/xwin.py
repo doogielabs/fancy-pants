@@ -112,6 +112,29 @@ class XWin:
         self._frame_cache: dict[int, int] = {}
         #: xid -> which move route worked last ("ewmh", "ewmh2", "configure").
         self._move_method: dict[int, str] = {}
+        self._x_errors: list = []
+        self.d.set_error_handler(self._on_x_error)
+
+    # ------------------------------------------------------------------ errors
+    def _on_x_error(self, err: Exception, request=None) -> None:
+        """Collect asynchronous X errors instead of printing them.
+
+        An X failure does not raise where the request was made - it arrives
+        whenever the server gets around to it. python-xlib's default handler
+        prints to stderr, which buries the signal in noise and, worse, makes it
+        impossible to ask "did that grab fail?". So we keep them and let the
+        caller check after a sync via :meth:`drain_x_errors`.
+        """
+        self._x_errors.append(err)
+
+    def drain_x_errors(self) -> list:
+        """Return (and forget) every X error received since the last call."""
+        try:
+            self.d.sync()
+        except Exception:      # connection already gone
+            pass
+        out, self._x_errors = self._x_errors, []
+        return out
 
     def forget(self, xid: int) -> None:
         """Drop cached knowledge about a window that went away."""
@@ -377,12 +400,50 @@ class XWin:
             )
             self.d.flush()
 
+    #: How closely a placed window must match its zone before we stop nudging.
+    SETTLE_TOL = 2
+
     def move_resize(self, xid: int, target: Rect, timeout: float = 0.25) -> bool:
         """Place a window so its **visible** bounds (titlebar included) fill ``target``.
 
-        Zone rectangles are described in visible space, which is what FancyZones
-        does. Translating that into a request is WM-specific and the single
-        fiddliest part of this whole program:
+        Two stages: :meth:`_move_attempt` gets it there by whichever route the
+        window responds to, then :meth:`_settle` measures the result and corrects
+        the residual. That second stage is what makes placement exact - a WM's
+        idea of the frame rarely agrees pixel-for-pixel with the decoration it
+        reports, so even a request it accepted can leave the window a few pixels
+        low or wide.
+        """
+        if not self._move_attempt(xid, target, timeout):
+            return False
+        self._settle(xid, target)
+        return True
+
+    def _settle(self, xid: int, target: Rect, tries: int = 2) -> None:
+        """Correct the leftover error of a placement that "succeeded"."""
+        best: int | None = None
+        for _ in range(tries):
+            got = self.visible_rect(xid)
+            if got is None:
+                return
+            dx, dy = got.x - target.x, got.y - target.y
+            dw, dh = got.w - target.w, got.h - target.h
+            err = max(abs(dx), abs(dy), abs(dw), abs(dh))
+            if err <= self.SETTLE_TOL:
+                return
+            if best is not None and err >= best:
+                return          # not converging; leave it rather than oscillate
+            best = err
+            # Re-request the target shifted by the observed error, so whatever
+            # systematic offset this WM applies cancels itself out.
+            self._configure_frame(
+                xid,
+                Rect(target.x - dx, target.y - dy,
+                     max(60, target.w - dw), max(60, target.h - dh)),
+            )
+            time.sleep(0.03)
+
+    def _move_attempt(self, xid: int, target: Rect, timeout: float = 0.25) -> bool:
+        """First-effort placement, without the verification pass.
 
         * Muffin treats the coordinates as the **frame** position (so a 32 px
           titlebar appears as a vertical offset) but takes the size for the

@@ -20,7 +20,7 @@ import cairo
 
 from ._gi import Gdk, GLib, Gtk, Pango, PangoCairo
 from .display import Monitor
-from .geometry import Rect
+from .geometry import Rect, bounding_box
 
 
 def _rgb(hex_str: str) -> tuple[float, float, float]:
@@ -71,6 +71,7 @@ class ZoneOverlay(Gtk.Window):
 
         self.zones: list[Rect] = []
         self.highlight: int | None = None
+        self.span: tuple[int, int] | None = None
         self.window_title_hint = ""
 
         self.set_decorated(False)
@@ -153,9 +154,11 @@ class ZoneOverlay(Gtk.Window):
 
     # ------------------------------------------------------------------ state
     def present_zones(self, zones: list[Rect], highlight: int | None,
-                      label: str = "") -> None:
+                      label: str = "", span: tuple[int, int] | None = None) -> None:
         self.zones = zones
         self.highlight = highlight
+        #: Two indices when the pointer is on their shared border.
+        self.span = span
         self.window_title_hint = label
         if not self.get_visible():
             self._map_unmanaged()
@@ -190,14 +193,17 @@ class ZoneOverlay(Gtk.Window):
         cr.set_source_rgba(fill[0], fill[1], fill[2], float(c.get("backdrop_alpha", 0.18)))
         cr.paint()
 
+        # Something is targeted when a zone or a spanning pair is lit.
+        focused = self.highlight is not None or self.span is not None
+
         for i, z in enumerate(self.zones):
             x, y = z.x - g.x, z.y - g.y
-            active = i == self.highlight
+            active = i == self.highlight or (self.span is not None and i in self.span)
             r = 14.0 if active else 10.0
             alpha = float(c.get("active_fill_alpha", 0.62)) if active else float(
                 c.get("fill_alpha", 0.42)
             )
-            if self.dim_others and self.highlight is not None and not active:
+            if self.dim_others and focused and not active:
                 alpha *= 0.55
 
             _rounded_rect(cr, x + 2, y + 2, z.w - 4, z.h - 4, r)
@@ -207,16 +213,32 @@ class ZoneOverlay(Gtk.Window):
             cr.set_line_width(4.0 if active else 2.0)
             cr.set_source_rgba(
                 stroke[0], stroke[1], stroke[2],
-                0.95 if active else (0.35 if self.dim_others and self.highlight is not None else 0.6),
+                0.95 if active else (0.35 if self.dim_others and focused else 0.6),
             )
             cr.stroke()
 
             if self.show_numbers:
                 self._draw_label(cr, x, y, z, i + 1, active, accent, label_fg)
 
-        if self.window_title_hint and self.highlight is not None:
+        if self.span is not None:
+            self._draw_span_outline(cr, g)
+
+        if self.window_title_hint and focused:
             self._draw_caption(cr, g)
         return False
+
+    def _draw_span_outline(self, cr, g: Rect) -> None:
+        """Outline the merged area so 'this drop takes both zones' is obvious."""
+        picked = [self.zones[i] for i in self.span if 0 <= i < len(self.zones)]
+        if len(picked) < 2:
+            return
+        u = bounding_box(picked)
+        c = self.colors
+        stroke = _rgb(c.get("stroke", "#7ef0e4"))
+        _rounded_rect(cr, u.x - g.x + 1, u.y - g.y + 1, u.w - 2, u.h - 2, 18.0)
+        cr.set_line_width(7.0)
+        cr.set_source_rgba(stroke[0], stroke[1], stroke[2], 0.95)
+        cr.stroke()
 
     def _draw_label(self, cr, x, y, z: Rect, number: int, active: bool, accent, fg):
         box = 62 if active else 48
@@ -293,13 +315,13 @@ class OverlaySet:
         return ov
 
     def show(self, monitor: Monitor, zones: list[Rect], highlight: int | None,
-             label: str = "") -> None:
+             label: str = "", span: tuple[int, int] | None = None) -> None:
         if self.active_key and self.active_key != monitor.key:
             self.hide_all()
         self.active_key = monitor.key
         ov = self.get(monitor)
         if ov is not None:
-            ov.present_zones(zones, highlight, label)
+            ov.present_zones(zones, highlight, label, span)
 
     def hide_all(self) -> None:
         for ov in self.overlays.values():

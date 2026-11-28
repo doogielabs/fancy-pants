@@ -27,7 +27,7 @@ from typing import Callable
 from Xlib import X
 
 from .display import Monitor, monitor_at
-from .geometry import Rect, rect_containing
+from .geometry import Rect, rect_containing, span_pair
 from .xwin import WindowInfo, XWin, modifier_mask_for
 
 #: How stale a frame-move event may be and still count as "user is dragging".
@@ -49,11 +49,20 @@ class Drag:
     start_pointer: tuple[int, int]
     pointer: tuple[int, int]
     highlight: int | None = None
+    #: Two zone indices when the pointer sits on the border between them.
+    span: tuple[int, int] | None = None
     started: float = field(default_factory=time.monotonic)
 
     @property
     def xid(self) -> int:
         return self.info.xid
+
+    @property
+    def target_zones(self) -> tuple[int, ...]:
+        """Which zones the drop should fill: one, or two when spanning."""
+        if self.span is not None:
+            return self.span
+        return (self.highlight,) if self.highlight is not None else ()
 
 
 class DragWatcher:
@@ -68,6 +77,8 @@ class DragWatcher:
         on_start: Callable[[Drag], None] | None = None,
         on_update: Callable[[Drag], None] | None = None,
         on_end: Callable[[Drag, int | None], None] | None = None,
+        allow_spanning: bool = True,
+        span_px: int = 26,
     ):
         self.xw = xw
         self.monitors_fn = monitors_fn
@@ -76,6 +87,9 @@ class DragWatcher:
         self.on_start = on_start
         self.on_update = on_update
         self.on_end = on_end
+        #: Drop on the line between two neighbours to claim both.
+        self.allow_spanning = allow_spanning
+        self.span_px = span_px
 
         self.enabled = True
         self._last_move: tuple[int, float] | None = None   # (frame xid, monotonic)
@@ -130,7 +144,10 @@ class DragWatcher:
         drag = self.drag
         drag.pointer = (px, py)
         if not button_down:
-            zone = drag.highlight if drag.highlight is not None else None
+            zone = drag.highlight
+            if zone is None and drag.span is not None:
+                # Released exactly on the line, inside the gap between zones.
+                zone = drag.span[0]
             self.drag = None
             if self.on_end:
                 self.on_end(drag, zone)
@@ -185,5 +202,9 @@ class DragWatcher:
             if zones:
                 drag.monitor, drag.zones = mon, zones
         drag.highlight = rect_containing(drag.zones, px, py)
+        drag.span = (
+            span_pair(drag.zones, px, py, self.span_px)
+            if self.allow_spanning else None
+        )
         if self.on_update:
             self.on_update(drag)

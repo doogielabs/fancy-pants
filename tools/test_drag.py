@@ -11,9 +11,15 @@ from a hand), and assert the window ends up inside the expected zone.
 
 Scenarios:
     math       zone fraction -> pixel resolution, gap handling
+    placement  exact fit in every zone of every display, plus border spanning
     keyboard   Super+Alt+N style snap of the focused window
     drag       simulated pointer drag with overlay
     swap       dropping onto an occupied zone swaps both windows
+    span       dragging onto the line between zones fills both
+
+`placement`, `math` and the geometry tests never touch the pointer. `keyboard`
+moves the focused window; `drag`, `swap` and `span` drive a real drag with XTEST
+and take over the mouse for a couple of seconds.
 """
 
 from __future__ import annotations
@@ -33,7 +39,7 @@ from fancyzones.config import Config  # noqa: E402
 from fancyzones.defaults import seed  # noqa: E402
 from fancyzones.display import list_monitors  # noqa: E402
 from fancyzones.engine import Engine  # noqa: E402
-from fancyzones.geometry import Rect, ZoneFrac  # noqa: E402
+from fancyzones.geometry import Rect, ZoneFrac, bounding_box, span_pair  # noqa: E402
 from fancyzones.overlay import OverlaySet  # noqa: E402
 from fancyzones.xwin import XWin  # noqa: E402
 
@@ -406,11 +412,164 @@ def test_swap(h: Harness, r: Results) -> None:
     h.destroy_windows()
 
 
+def test_span(h: Harness, r: Results) -> None:
+    print("span: dropping on the border between zones takes both")
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    if len(zones) < 2:
+        r.fail("span", f"layout on {mon.name} has fewer than 2 zones")
+        return
+
+    # Find a border to aim at, without assuming anything about the layout: step
+    # just inside each zone's right and bottom edge and ask what pairs up.
+    pair = None
+    drop = None
+    tol = h.cfg.settings.span_tolerance_px
+    for i, z in enumerate(zones):
+        for probe in ((z.right - 5, z.y + z.h // 2), (z.x + z.w // 2, z.bottom - 5)):
+            found = span_pair(zones, *probe, tolerance=tol)
+            if found:
+                pair, drop = found, probe
+                break
+        if pair:
+            break
+    if not pair:
+        r.fail("span", "no adjacent pair of zones found to test against")
+        return
+    want = bounding_box([zones[pair[0]], zones[pair[1]]])
+    r.check("a shared border was found", True,
+            f"zones {pair[0] + 1}+{pair[1] + 1} -> {want.as_tuple()}")
+
+    start = Rect(mon.work.x + 150, mon.work.y + 150, 900, 600)
+    xid = h.make_window(start, "fz-span-test")
+    h.settle(0.25)
+    info = h.xw.info(xid)
+    if info is None:
+        r.fail("span", "test window never became manageable")
+        return
+    l, _rt, top, _b = info.extents
+    grab = (info.rect.x + info.rect.w // 2, info.rect.y - max(8, top // 2))
+
+    watcher = h.engine.watcher
+    watcher.trigger = "shift"
+    watcher.allow_spanning = True
+    seen_span: tuple[int, int] | None = None
+
+    def watch_update(drag):
+        nonlocal seen_span
+        if drag.span:
+            seen_span = drag.span
+        h.engine._on_drag_update(drag)
+
+    watcher.on_update = watch_update
+
+    h.warp(*grab)
+    h.settle(0.15)
+    h.key(XK.XK_Shift_L, True)
+    h.press()
+    steps = 24
+    for i in range(1, steps + 1):
+        t = i / steps
+        h.warp(int(grab[0] + (drop[0] - grab[0]) * t),
+               int(grab[1] + (drop[1] - grab[1]) * t))
+        while h.xw.pending():
+            watcher.handle_x_event(h.xw.next_event())
+        watcher.tick()
+        time.sleep(STEP_DELAY_S)
+
+    live = watcher.drag
+    r.check("the drag reported the spanning pair",
+            live is not None and live.span == pair,
+            f"span={live.span if live else None} want={pair}")
+    h.release()
+    h.key(XK.XK_Shift_L, False)
+    while h.xw.pending():
+        watcher.handle_x_event(h.xw.next_event())
+    watcher.tick()
+    h.settle(0.6)
+
+    got = h.rect_of(xid)
+    r.check(
+        "window covers both zones",
+        h.matches(got, want),
+        f"got={got and got.as_tuple()} want={want.as_tuple()}",
+    )
+    place = h.engine.placements.get(xid)
+    r.check("placement remembers both zones",
+            place is not None and place.zones == tuple(sorted(pair)),
+            f"zones={place.zones if place else None}")
+    watcher.on_update = h.engine._on_drag_update
+    h.destroy_windows()
+
+
+def test_placement(h: Harness, r: Results) -> None:
+    """Snap a throwaway window into every zone of every display and measure."""
+    print("placement: exact fit in every zone of every display")
+    worst_overall = 0
+    for mon in h.monitors:
+        zones = h.engine.zones_px(mon)
+        if not zones:
+            r.fail(f"{mon.name}: no zones", "layout missing")
+            continue
+        xid = h.make_window(
+            Rect(mon.work.x + 120, mon.work.y + 120, 900, 600), "fz-place"
+        )
+        worst = 0
+        misses: list[str] = []
+        for i, want in enumerate(zones):
+            if not h.engine.snap(xid, mon, i):
+                misses.append(f"zone {i + 1}: move refused")
+                continue
+            got = h.rect_of(xid)
+            if got is None:
+                misses.append(f"zone {i + 1}: window vanished")
+                continue
+            err = max(
+                abs(got.x - want.x), abs(got.y - want.y),
+                abs(got.w - want.w), abs(got.h - want.h),
+            )
+            worst = max(worst, err)
+            if err > TOL:
+                misses.append(f"zone {i + 1}: off by {err}px "
+                              f"got={got.as_tuple()} want={want.as_tuple()}")
+        r.check(f"{mon.name}: all {len(zones)} zones exact", not misses,
+                f"worst {worst}px" if not misses else "; ".join(misses))
+        worst_overall = max(worst_overall, worst)
+        h.destroy_windows()
+
+    # Spanning: the window must fill the bounding box of a neighbouring pair.
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    pair = None
+    for i, z in enumerate(zones):
+        found = span_pair(zones, z.right - 5, int(z.cy),
+                          tolerance=h.cfg.settings.span_tolerance_px)
+        if found:
+            pair = found
+            break
+    if pair is None:
+        r.fail("span placement", f"no adjacent pair on {mon.name} to test")
+        return
+    want = bounding_box([zones[pair[0]], zones[pair[1]]])
+    xid = h.make_window(Rect(mon.work.x + 80, mon.work.y + 80, 700, 500), "fz-span")
+    ok = h.engine.snap_zones(xid, mon, tuple(sorted(pair)))
+    got = h.rect_of(xid)
+    r.check(
+        f"spanning zones {pair[0] + 1}+{pair[1] + 1} fills both",
+        ok and h.matches(got, want),
+        f"got={got and got.as_tuple()} want={want.as_tuple()}",
+    )
+    h.destroy_windows()
+    print(f"  worst residual anywhere: {worst_overall}px")
+
+
 SCENARIOS = {
     "math": test_math,
+    "placement": test_placement,
     "keyboard": test_keyboard,
     "drag": test_drag,
     "swap": test_swap,
+    "span": test_span,
 }
 
 

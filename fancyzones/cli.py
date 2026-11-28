@@ -364,6 +364,8 @@ def _status(args) -> int:
     print(f"overlay       {'on' if s.show_overlay_on_drag else 'off'}"
           f", numbers={'on' if s.show_zone_numbers else 'off'}")
     print(f"swap on drop  {'yes' if s.swap_on_drop else 'no'}")
+    print(f"span borders  {'yes' if s.zone_spanning else 'no'}"
+          f"{f', within {s.span_tolerance_px}px of the line' if s.zone_spanning else ''}")
     print(f"hotkeys       {'on' if s.enable_hotkeys else 'off'} "
           f"({s.hotkeys.get('zone_prefix')}1-{s.hotkeys.get('zone_prefix')}9)")
     return 0

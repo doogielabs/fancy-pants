@@ -97,6 +97,10 @@ class Settings:
     margin: int = 0
     #: Pixels of pointer travel before a press counts as a drag.
     drag_threshold: int = 4
+    #: Drop a window on the line between two neighbours and it takes both.
+    zone_spanning: bool = True
+    #: How close to that border (px) counts as "on the border".
+    span_tolerance_px: int = 26
     #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
     excluded_classes: list[str] = field(
         default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
@@ -134,6 +138,8 @@ class Settings:
             "gap": self.gap,
             "margin": self.margin,
             "drag_threshold": self.drag_threshold,
+            "zone_spanning": self.zone_spanning,
+            "span_tolerance_px": self.span_tolerance_px,
             "excluded_classes": self.excluded_classes,
             "colors": self.colors,
             "hotkeys": self.hotkeys,
@@ -157,6 +163,10 @@ class Settings:
             setattr(s, k, v)
         if s.trigger not in TRIGGERS:
             s.trigger = "shift"
+        try:
+            s.span_tolerance_px = max(0, min(120, int(s.span_tolerance_px)))
+        except (TypeError, ValueError):
+            s.span_tolerance_px = 26
         return s
 
 
