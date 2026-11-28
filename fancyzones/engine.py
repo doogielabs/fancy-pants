@@ -310,6 +310,13 @@ class Engine:
         self.overlay.hide_all()
         self.state = EngineState()
         indices = drag.target_zones
+        px, py = drag.pointer
+        log.debug(
+            "drop at (%d,%d): %s rect=%s highlight=%s span=%s -> %s",
+            px, py, drag.info.key[:36], drag.info.visible.as_tuple(),
+            None if drag.highlight is None else drag.highlight + 1,
+            drag.span, _zone_label(indices) if indices else "nothing",
+        )
         if not indices:
             return
         px, py = drag.pointer
