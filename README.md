@@ -47,6 +47,20 @@ sudo apt install python3-xlib python3-gi gir1.2-gtk-3.0 python3-cairo
 **X11 only.** On a Wayland session a client cannot move other windows at all.
 Check with `echo $XDG_SESSION_TYPE` - yours is `x11`.
 
+Then turn off your WM's own edge tiling, or it will fight you for every drop near
+a screen edge or corner:
+
+```bash
+python3 -m fancyzones wm-tile off     # status / on also available
+```
+
+On Cinnamon that is `org.cinnamon.muffin edge-tiling`, which tiles a window
+dropped on an edge into a half or quarter of the work area as part of the same
+drop. Both write, so the window ends up wherever the last one landed - corner
+drops looking half-placed is the symptom. `doctor` warns while it is still on.
+FancyZones replaces this behaviour, which is why it should be off; `wm-tile on`
+puts it back.
+
 Start it at login once you are happy:
 
 ```bash

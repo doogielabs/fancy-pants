@@ -8,6 +8,7 @@
     fancy-zones snap [N]       snap the focused window into zone N (default 1)
     fancy-zones probe          live drag detector, for diagnosing detection
     fancy-zones doctor         environment sanity check
+    fancy-zones wm-tile off    stop the WM tiling edge drops itself
     fancy-zones editor         graphical layout editor
     fancy-zones autostart ...  install/remove the login autostart entry
 """
@@ -209,12 +210,82 @@ def cmd_doctor(_args) -> int:
         if not cfg.layout_for(m.key):
             problems.append(f"{m.name} has no layout assigned (run: fancy-zones seed)")
 
+    tiling = _gsettings_get(*EDGE_TILING)
+    if tiling == "true":
+        notes.append(
+            "WM edge tiling is ON: drops near screen edges and corners get tiled "
+            "by Muffin itself, which fights zone placement "
+            "(fix: fancy-zones wm-tile off)"
+        )
+
     for n in notes:
         print(f"note          {n}")
     for p in problems:
         print(f"PROBLEM       {p}")
     print("\nOK" if not problems else f"\n{len(problems)} problem(s)")
     return 0 if not problems else 1
+
+
+# ------------------------------------------------------- WM edge tiling conflict
+#: Muffin's own "tile windows dropped on screen edges" switch.
+EDGE_TILING = ("org.cinnamon.muffin", "edge-tiling")
+
+
+def _gsettings_get(schema: str, key: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["gsettings", "get", schema, key],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _gsettings_set(schema: str, key: str, value: str) -> tuple[bool, str]:
+    try:
+        out = subprocess.run(
+            ["gsettings", "set", schema, key, value],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    return out.returncode == 0, (out.stderr or "").strip()
+
+
+def cmd_wm_tile(args) -> int:
+    """Turn the WM's own edge tiling off (or back on).
+
+    Muffin tiles windows that are dropped on a screen edge or corner - a quarter
+    of the work area at the raw edge. That happens as part of the same drop we are
+    handling, so the two fight and the window ends up wherever the last write
+    won: the classic "corner drops come out wrong". FancyZones is the reason you
+    run this program, so its tiling should win.
+    """
+    schema, key = EDGE_TILING
+    current = _gsettings_get(schema, key)
+    if current is None:
+        print(f"{schema} {key} is not available on this desktop - nothing to do")
+        return 0
+
+    want = {"off": "false", "on": "true"}.get(args.action)
+    if want is None:                                    # status
+        print(f"{schema} {key} = {current}")
+        if current == "true":
+            print("  this steals drops near screen edges and corners from "
+                  "fancy-zones; run: fancy-zones wm-tile off")
+        return 0
+
+    ok, err = _gsettings_set(schema, key, want)
+    if not ok:
+        print(f"could not change {schema} {key}: {err or 'gsettings failed'}")
+        return 1
+    now = _gsettings_get(schema, key)
+    print(f"{schema} {key} = {now}")
+    print("edge tiling off - fancy-zones now owns drops"
+          if now == "false" else
+          "edge tiling on again - drops near edges and corners may be hijacked")
+    return 0
 
 
 # --------------------------------------------------------------------- autostart
@@ -333,6 +404,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("config", help="print the config file path")
     sp.set_defaults(func=lambda a: print(config_path()) or 0)
+
+    sp = sub.add_parser(
+        "wm-tile", help="stop the WM tiling drops itself (it fights zone drops)"
+    )
+    sp.add_argument("action", choices=["status", "off", "on"], nargs="?",
+                    default="status")
+    sp.set_defaults(func=cmd_wm_tile)
 
     sp = sub.add_parser("autostart", help="install/remove login autostart")
     sp.add_argument("action", choices=["install", "remove"], nargs="?", default="install")

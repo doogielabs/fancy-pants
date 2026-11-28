@@ -3,9 +3,7 @@
 Hard-won behaviour of this stack, recorded so nobody re-derives it (or crashes
 the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3.
 
-## Never do this
-
-* **Do not map or destroy the Composite overlay window**
+## Never do this* **Do not map or destroy the Composite overlay window**
   (`XCompositeGetOverlayWindow`). It belongs to the compositor. A probe that
   mapped it and then destroyed it took Cinnamon down with it:
 
@@ -55,6 +53,12 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
 * After a drag release, Muffin applies its own trailing configure. Snapping
   immediately gets clobbered, so the engine waits ~70 ms, snaps, then re-asserts
   once at ~180 ms (`Engine._apply_drop` / `_reassert`).
+* **Muffin tiles edge drops itself** (`org.cinnamon.muffin edge-tiling`, on by
+  default): drop a window on a screen edge or corner and the WM resizes it to a
+  half or quarter of the work area, in the same gesture. Two writers, one window
+  - the result depends on who wrote last, which looks like "corner drops come out
+  half-placed". Turn it off (`fancy-zones wm-tile off`); the tell-tale is a window
+  sitting at the raw work-area edge (x=2160) rather than the zone inset (x=2164).
 
 ## Geometry
 
