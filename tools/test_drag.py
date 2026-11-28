@@ -18,10 +18,11 @@ Scenarios:
     stack      dropping onto an occupied zone stacks instead of swapping
     cycle      raising the windows stacked in one zone (Super+Alt+[ ])
     span       dragging onto the line between zones fills both
+    status     the daemon's shortcut report, including a real grab refusal
 
-`placement`, `math`, `stack` and `cycle` never touch the pointer. `keyboard`
-moves the focused window; `drag`, `swap` and `span` drive a real drag with XTEST
-and take over the mouse for a couple of seconds.
+`placement`, `math`, `stack`, `cycle` and `status` never touch the pointer.
+`keyboard` moves the focused window; `drag`, `swap` and `span` drive a real drag
+with XTEST and take over the mouse for a couple of seconds.
 """
 
 from __future__ import annotations
@@ -29,8 +30,10 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import tempfile
 import time
 import types
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -883,6 +886,141 @@ def test_placement(h: Harness, r: Results) -> None:
     print(f"  worst residual anywhere: {worst_overall}px")
 
 
+def test_status(h: Harness, r: Results) -> None:
+    """What the daemon publishes about its own shortcuts - including refusals.
+
+    The editor cannot test a binding by trying it (X has no query for who holds a
+    root-window grab), so it trusts this file. That only works if the report is
+    right about keys someone else owns, which needs a second client to own one:
+    ``<Super>F12`` is grabbed here on its own connection, in three states -
+
+      all four lock-key variants taken   -> refused, "another program"
+      only the plain combination taken   -> installed but "partly bound", because
+                                            it then depends on Caps/Num Lock
+      released                           -> installs cleanly again
+
+    Nothing here touches the running daemon: it grabs one key nobody else uses,
+    writes a status file in a temporary directory, and puts both back.
+    """
+    print("status: the report the editor reads")
+    from Xlib import error
+    from Xlib.display import Display
+
+    from fancyzones.config import read_status, write_status
+    from fancyzones.hotkeys import mods_of
+
+    want_keys = {"running", "pid", "hotkeys_on", "zone_prefix",
+                 "bindings", "zone_key_failures", "config"}
+    other = Display()
+    keycode = other.keysym_to_keycode(XK.XK_F12)
+    super_mask = mods_of("<Super>")
+    hk = Hotkeys(h.xw, Config.load())
+    hk.cfg.settings.hotkeys = {"zone_prefix": "", "restore": "<Super>F12"}
+    try:
+        if not keycode or not super_mask:
+            r.skip("a shortcut owned elsewhere is reported refused",
+                   "no Super or F12 on this keyboard")
+            return
+        root = other.screen().root
+        # Every lock-key variant, because that is what Hotkeys grabs: a program
+        # that owns a shortcut normally holds all four. Owning only some of them
+        # turns out to be its own interesting case - see below.
+        variants = [super_mask | extra for extra in
+                    (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask)]
+
+        def hold(masks: list[int]) -> list[int]:
+            """Grab these variants on the other connection; return what we got."""
+            got = []
+            for mask in masks:
+                root.grab_key(keycode, mask, True, X.GrabModeAsync, X.GrabModeAsync)
+                try:
+                    other.sync()          # BadAccess, if anyone else holds it
+                except error.BadAccess:
+                    continue
+                got.append(mask)
+            return got
+
+        def release(masks: list[int]) -> None:
+            for mask in masks:
+                try:
+                    root.ungrab_key(keycode, mask)
+                except Exception:
+                    pass
+            other.sync()
+
+        held = hold(variants)
+        if super_mask not in held:
+            r.skip("a shortcut another client owns is reported refused",
+                   "<Super>F12 is already grabbed by something else")
+            return
+
+        hk.install()
+        row = next((b for b in hk.report() if b["action"] == "restore"), None)
+        r.check("a shortcut fully owned elsewhere is reported refused",
+                row is not None and not row["ok"]
+                and "another program" in row["note"],
+                row and f"{row['spec']} -> {row['note']!r}")
+        r.check("and it is not counted as installed",
+                "restore" not in {a for _m, a in hk.by_keycode.values()})
+
+        # The shape that caused this: a key written like a modifier. Dropping the
+        # unknown token would grab a bare F12 from every application instead.
+        r.check("an unknown modifier token invalidates the binding",
+                XWin.parse_binding("<Super><F12>") is None
+                and XWin.parse_binding("<Super>F12") is not None)
+
+        # Release all but the plain combination. X still lets the lock-key
+        # variants be grabbed, so the binding installs - but it then fires in some
+        # keyboard states only, which the user needs to be told about rather than
+        # being shown a clean tick.
+        release([m for m in held if m != super_mask])
+        held = [super_mask]
+        hk.install()
+        row = next((b for b in hk.report() if b["action"] == "restore"), None)
+        r.check("a binding that only partly installed says so",
+                row is not None and row["ok"] and "partly bound" in row["note"],
+                row and str(row))
+
+        # An empty prefix takes out all nine digits with one note; the editor
+        # should hear about it once, not nine times.
+        fails = hk.zone_key_failures()
+        r.check("nine identical digit failures are reported as one line",
+                len(fails) == 1 and "zone keys 1 2 3 4 5 6 7 8 9" in fails[0],
+                str(fails))
+
+        payload = hk.status_payload()
+        r.check("the payload has exactly the fields the Settings tab reads",
+                set(payload) == want_keys,
+                str(sorted(set(payload) ^ want_keys)) or "match")
+        tmp = Path(tempfile.mkdtemp(prefix="fz-status-")) / "status.json"
+        wrote = write_status(payload, tmp)
+        back = read_status(tmp)
+        r.check("it survives the file it is published through",
+                wrote == tmp and back == payload)
+        r.check("and the reason travels with it",
+                bool(back) and "partly bound" in back["bindings"][0]["note"],
+                str(back and back["bindings"][0]))
+
+        # Let go entirely: the very same call must now succeed, or a refusal would
+        # be permanent rather than a fact about that moment.
+        release(held)
+        held = []
+        hk.install()
+        row = next((b for b in hk.report() if b["action"] == "restore"), None)
+        r.check("the same binding installs cleanly once it is free",
+                row is not None and row["ok"] and not row["note"],
+                row and str(row))
+        # The empty prefix still keeps the digits unbound, on purpose; nothing may
+        # be claimed against the shortcut that was just released.
+        r.check("and nothing is left claimed against that shortcut",
+                "restore" not in hk.refused
+                and all(a.startswith("zone") for a in hk.refused),
+                str(sorted(hk.refused)))
+    finally:
+        hk.uninstall()
+        other.close()
+
+
 SCENARIOS = {
     "math": test_math,
     "placement": test_placement,
@@ -892,6 +1030,7 @@ SCENARIOS = {
     "stack": test_stack,
     "cycle": test_cycle,
     "span": test_span,
+    "status": test_status,
 }
 
 

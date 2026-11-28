@@ -63,12 +63,35 @@ drops looking half-placed is the symptom. `doctor` warns while it is still on.
 FancyZones replaces this behaviour, which is why it should be off; `wm-tile on`
 puts it back.
 
-Start it at login once you are happy:
+Make it a normal part of the desktop:
 
 ```bash
-python3 -m fancyzones autostart install     # writes ~/.config/autostart
-python3 -m fancyzones autostart remove
+python3 -m fancyzones install      # launcher, menu entry, icon, autostart
+python3 -m fancyzones install status
+python3 -m fancyzones install remove
 ```
+
+This writes four files and nothing else — no pip, no root, no build:
+
+| File | What it does |
+| --- | --- |
+| `~/.local/bin/fancy-zones` | shell shim that puts this checkout on `PYTHONPATH`, so plain `fancy-zones status` works from any terminal |
+| `~/.local/share/applications/fancy-zones.desktop` | menu entry, opens the editor |
+| `~/.local/share/icons/hicolor/scalable/apps/fancy-zones.svg` | the icon for it |
+| `~/.config/autostart/fancy-zones.desktop` | starts the daemon at login |
+
+The project stays a checkout you can edit and run in place; the shim just points
+at it. **Move the directory and re-run `install`** - that is the whole repair.
+Both desktop entries call the shim rather than `python3 -m fancyzones`, which
+matters: a login session has nothing on its Python path, and an entry written
+that way starts fine and does nothing at all.
+
+`autostart install` / `autostart remove` manage just the login entry.
+
+If you would rather have it as a real package, `pyproject.toml` is there:
+`pip install --user .` provides the same `fancy-zones` command (GTK still comes
+from the distribution - it must, or it would not be the same GTK your desktop is
+running).
 
 ## Using it
 
@@ -100,10 +123,15 @@ Change any of this without a text editor - the running daemon picks it up within
 two seconds:
 
 ```bash
-python3 -m fancyzones set                      # list every setting
-python3 -m fancyzones set swap_on_drop always
-python3 -m fancyzones set span_tolerance_px 40
+fancy-zones set                          # list every setting
+fancy-zones set swap_on_drop always
+fancy-zones set span_tolerance_px 40
+fancy-zones set hotkeys.editor '<Super><Alt>z'    # dotted keys reach the dicts
 ```
+
+(`python3 -m fancyzones ...` is the same thing before `fancy-zones install` puts
+the launcher on your PATH. Values go through the same validation the daemon does
+on load, so an out-of-range number is clamped and reported rather than stored.)
 
 **Drop on the line between two zones and the window takes both.** While you hover
 within 26 px of a shared edge, both zones light up with a thick outline around the
@@ -169,6 +197,43 @@ python3 -m fancyzones assign DP-4 "Portrait · Sidebar + 3 rows"
 python3 -m fancyzones status
 ```
 
+### The Settings tab
+
+The last tab in the editor holds everything that is not a zone shape, so
+`config.json` never has to be opened by hand:
+
+- **Dropping a window** — stack / swap-with-modifier / always-swap, the modifier
+  itself, and the stack-cycling toggle.
+- **Zones and overlay** — drag trigger, numbers, dimming, border spanning and its
+  tolerance, terminal cell-filling, and how thick the frame of desktop around the
+  grid is.
+- **Keyboard shortcuts** — every binding, including the `1`–`9` prefix. Click one
+  and press the new combination; `Esc` cancels, `↺` restores that one default.
+- **Restore defaults** — behaviour only, shortcuts only, or everything (asked
+  first). Zone layouts are never touched by these.
+
+Two things worth knowing about recording:
+
+- A combination that is *already grabbed* will not reach the recorder — the key
+  is delivered to whoever owns it instead. That includes bindings this app itself
+  holds, so you cannot re-record a shortcut to its own current value; pick a
+  different combination. Anything else that owns it shows up as a refusal after
+  you save.
+- **Apply** writes and keeps the window open; **Save** writes and closes. Either
+  way a running daemon reloads within two seconds, and the grey line under the
+  shortcuts tells you what it made of them - `daemon: every binding is live`, or
+  which ones it could not install and why. That report is
+  `~/.local/state/fancy-zones/status.json`; X has no way to ask who holds a
+  keyboard grab, so the daemon says so itself rather than the editor guessing.
+  `fancy-zones doctor` prints the same thing.
+
+One report deserves an explanation: **"partly bound: n of 4 lock-key variants are
+taken elsewhere"**. Every shortcut is grabbed four times - plain, Caps Lock, Num
+Lock, and both - so a lit lock key does not silently disable it. If another
+program holds only the plain combination, the other three still install, and the
+shortcut then works except in that one keyboard state. Better a warning you can
+act on than a binding that quietly depends on Caps Lock.
+
 ### The config file
 
 `~/.config/fancy-zones/config.json`:
@@ -221,7 +286,8 @@ of a wider strip below those windows.
 ./tools/test_geometry.py        # spanning rules - pure maths, no display needed
 ./tools/test_drag.py placement  # exact fit in every zone of every display
 ./tools/test_drag.py            # everything, including simulated drags
-./tools/test_editor.py          # the editor's editing model and save round-trip
+./tools/test_editor.py          # editing model, save round-trip, Settings tab
+./tools/test_install.py         # installs into a throwaway HOME and runs it
 ./tools/check_overlay.py        # does the overlay paint where it should
 python3 -m fancyzones doctor    # environment
 python3 -m fancyzones probe     # live detector output; press q to quit
@@ -271,11 +337,15 @@ fancyzones/
   watcher.py     drag detection state machine
   overlay.py     per-display override-redirect overlay painting
   engine.py      zone resolution, snapping, swap, undo, hotkey actions
-  hotkeys.py     XGrabKey bindings
-  editor.py      GTK layout editor
+  hotkeys.py     XGrabKey bindings, and what actually installed
+  editor.py      GTK layout editor (one tab per display)
+  settingspage.py  the editor's Settings tab: behaviour, key recorder, defaults
+  installer.py   launcher, menu entry, icon and autostart files
   app.py         daemon: GLib loop over the X connection
 tools/
   test_drag.py       live end-to-end tests (simulated drags)
+  test_editor.py     editing model + Settings tab, headless
+  test_install.py    installs into a temp HOME and runs the launcher
   check_overlay.py   pixel verification of the overlay
   probe_drag.py      live detector diagnostics
 docs/platform-notes.md   everything learned about Muffin's quirks

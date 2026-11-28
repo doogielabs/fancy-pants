@@ -19,11 +19,12 @@ Default bindings (all configurable in ``config.json``)::
 
 from __future__ import annotations
 
+import os
 from typing import Callable
 
 from Xlib import X, XK, error
 
-from .config import Config
+from .config import Config, config_path
 from .xwin import XWin
 
 #: How many ``<prefix><digit>`` zone bindings to install.
@@ -55,7 +56,7 @@ def mods_of(prefix: str) -> int:
 
 #: Named shortcuts: action -> what it does, for messages. ``zone1``..``zone9``
 #: are generated separately from ``zone_prefix``.
-_BINDINGS = {
+BINDINGS = {
     "next_monitor": "send to next display",
     "prev_monitor": "send to previous display",
     "cycle_zone": "cycle zones",
@@ -64,6 +65,8 @@ _BINDINGS = {
     "editor": "open editor",
     "restore": "undo snap",
 }
+#: Kept for older imports; the name lost its underscore when the editor needed it.
+_BINDINGS = BINDINGS
 
 
 class Hotkeys:
@@ -78,6 +81,8 @@ class Hotkeys:
         self.by_keycode: dict[int, tuple[int, str]] = {}
         self.grabbed: list[tuple[int, int]] = []
         self.failed: list[str] = []
+        #: action -> why it did not install, for the editor's warning column.
+        self.refused: dict[str, str] = {}
 
     # ------------------------------------------------------------------ setup
     def planned(self) -> list[tuple[str, str]]:
@@ -89,7 +94,7 @@ class Hotkeys:
         """
         hk = self.cfg.settings.hotkeys
         out: list[tuple[str, str]] = []
-        for action in _BINDINGS:
+        for action in BINDINGS:
             if (action.startswith("cycle_stack")
                     and not self.cfg.settings.zone_cycle):
                 continue      # feature off: leave the keys for other programs
@@ -97,6 +102,19 @@ class Hotkeys:
             if spec:
                 out.append((action, spec))
         return out
+
+    def report(self) -> list[dict]:
+        """One row per named shortcut: what it is bound to and whether it stuck.
+
+        A binding that another program already owns would otherwise look like a
+        key that does nothing; this turns it into a visible warning.
+        """
+        live = {action for _mods, action in self.by_keycode.values()}
+        return [
+            {"action": action, "label": BINDINGS[action], "spec": spec,
+             "ok": action in live, "note": self.refused.get(action, "")}
+            for action, spec in self.planned()
+        ]
 
     def install(self) -> None:
         """Grab every configured shortcut, recording any that were unavailable."""
@@ -113,7 +131,8 @@ class Hotkeys:
         for action, spec in self.planned():
             parsed = XWin.parse_binding(spec)
             if not parsed:
-                self.failed.append(f"{spec} ({_BINDINGS[action]}): unparseable")
+                self.failed.append(f"{spec} ({BINDINGS[action]}): unparseable")
+                self.refused[action] = "not a readable binding"
                 continue
             ks, mods = parsed
             self._grab(ks, mods, action, label=spec)
@@ -124,12 +143,14 @@ class Hotkeys:
             # application: a mis-set prefix such as "none" would silently eat
             # the number row. Refuse rather than break the keyboard.
             self.failed.append(f"{label or action}: needs at least one modifier")
+            self.refused[action] = "needs at least one modifier"
             return False
         keycode = self.xw.d.keysym_to_keycode(keysym)
         if not keycode:
             # Keycode 0 means "any key" to XGrabKey, which would make every
             # keystroke with these modifiers fire the action. Never grab that.
             self.failed.append(f"{label or action}: no key on this keyboard")
+            self.refused[action] = "no such key on this keyboard"
             return False
         combos = (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask)
         self.xw.drain_x_errors()          # clear anything already in flight
@@ -143,15 +164,54 @@ class Hotkeys:
                    if isinstance(e, error.BadAccess)]
         if len(refused) >= len(combos):
             self.failed.append(f"{label or action}: grab refused (bound elsewhere?)")
+            self.refused[action] = "already bound by another program"
             return False
         if refused:
             # Only some lock-key variants are taken; the plain binding works.
             self.failed.append(
                 f"{label or action}: partly bound ({len(refused)}/{len(combos)} refused)"
             )
+            self.refused[action] = (
+                f"partly bound: {len(refused)} of {len(combos)} lock-key variants "
+                "are taken elsewhere"
+            )
         self.by_keycode[keycode] = (mods, action)
         self.grabbed.append((keycode, mods))
         return True
+
+    def zone_key_failures(self) -> list[str]:
+        """Why any of ``<prefix>1..9`` did not install, for the settings page.
+
+        Grouped by reason: an unusable prefix takes out all nine digits with the
+        same note, and nine identical lines say no more than one line does.
+        """
+        grouped: dict[str, list[str]] = {}
+        for action, note in sorted(self.refused.items()):
+            if action.startswith("zone"):
+                grouped.setdefault(note, []).append(action[4:])
+        out: list[str] = []
+        for note, digits in grouped.items():
+            keys = " ".join(digits)
+            out.append(f"zone key{'' if len(digits) == 1 else 's'} {keys}: {note}")
+        return out
+
+    def status_payload(self, running: bool = True) -> dict:
+        """The whole report the editor reads, in one place.
+
+        The daemon writes it and the Settings tab renders it, and nothing checks
+        the key names in between - a typo there is a silently missing warning. So
+        both sides go through this function instead of building the dict by hand.
+        """
+        hk = self.cfg.settings.hotkeys
+        return {
+            "running": running,
+            "pid": os.getpid(),
+            "hotkeys_on": bool(self.cfg.settings.enable_hotkeys),
+            "zone_prefix": str(hk.get("zone_prefix", "")),
+            "bindings": self.report(),
+            "zone_key_failures": self.zone_key_failures(),
+            "config": str(config_path()),
+        }
 
     def uninstall(self) -> None:
         for keycode, mods in self.grabbed:
@@ -163,6 +223,7 @@ class Hotkeys:
         self.by_keycode.clear()
         self.grabbed.clear()
         self.failed.clear()
+        self.refused.clear()
 
     # ---------------------------------------------------------------- dispatch
     def handle(self, ev) -> bool:

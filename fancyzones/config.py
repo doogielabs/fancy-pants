@@ -35,6 +35,20 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def state_dir() -> Path:
+    """Where runtime leftovers go: the daemon's log and its status file.
+
+    XDG_STATE_HOME, as ``$HOME/.local/state`` - separate from config so wiping
+    settings never takes the logs with it, and vice versa.
+    """
+    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return Path(base) / "fancy-zones"
+
+
+def status_path() -> Path:
+    return state_dir() / "status.json"
+
+
 # --------------------------------------------------------------------------
 # Layouts
 # --------------------------------------------------------------------------
@@ -208,6 +222,16 @@ class Settings:
             s.swap_modifier = "ctrl"
         return s
 
+    @classmethod
+    def defaults(cls) -> "Settings":
+        """A pristine set of defaults, for the editor's restore buttons.
+
+        Built from the dataclass itself: a new field is part of "restore
+        defaults" automatically, instead of living in a second list somewhere
+        that quietly falls behind.
+        """
+        return cls()
+
 
 # --------------------------------------------------------------------------
 # Root config
@@ -297,3 +321,53 @@ class Config:
         tmp.write_text(json.dumps(payload, indent=2) + "\n")
         tmp.replace(path)
         return path
+
+
+# --------------------------------------------------------------------------
+# What the running daemon reports about itself
+# --------------------------------------------------------------------------
+def write_status(payload: dict, path: "Path | str | None" = None) -> Path | None:
+    """Publish the daemon's view of its own shortcuts for the editor to read.
+
+    X offers no way to ask who holds a root-window grab, so the editor cannot
+    check a binding by trying it: the daemon already holds the current ones, and
+    a refusal would look like a conflict. The daemon states plainly which
+    bindings installed and which were refused instead. Atomic, because the editor
+    reads this whenever the Settings tab opens.
+    """
+    dest = Path(path) if path else status_path()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n")
+        tmp.replace(dest)
+        return dest
+    except OSError:
+        return None          # a missing status file must never stop the daemon
+
+
+def read_status(path: "Path | str | None" = None) -> dict | None:
+    """The daemon's last report, or None when there isn't a usable one."""
+    src = Path(path) if path else status_path()
+    try:
+        data = json.loads(src.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def pid_alive(pid) -> bool:
+    """Is this process still around? A status file outlives a crashed daemon."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True              # exists, just not ours to signal
+    return True

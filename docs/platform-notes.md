@@ -183,6 +183,54 @@ object, not an int.
   characters the keysym equals the code point, which is what
   `XWin.parse_binding()` falls back to - without it, binding `[`, `,` or `-` in
   `config.json` silently fails to install.
+* **Passive grabs are per exact modifier set.** Grabbing `Mod4|Lock` succeeds even
+  while another client holds plain `Mod4`, so the four lock-key variants this app
+  grabs can be split between clients: the binding installs, but only fires in the
+  keyboard states that survived. That is why a refusal is counted rather than
+  assumed to be all-or-nothing - `partly bound: 1 of 4` is reported and shown as a
+  warning, because "works unless Caps Lock is on" must not be presented as working.
+  (Verified in `tools/test_drag.py status`, which grabs the variants from a second
+  connection in three different combinations.)
+* An **unrecognised `<...>` token invalidates the whole binding** instead of being
+  ignored. `<Super><F12>` - writing the key as if it were a modifier, an easy typo
+  - would otherwise parse as bare `F12` with Super dropped, and a root grab with no
+  modifiers takes that key from every application.
+
+## GTK 3 (the editor)
+
+* **`switch-page` is emitted *before* the notebook changes page.** `get_current_page()`
+  inside the handler still returns the tab being left, so anything downstream that
+  asks "which tab is showing?" gets the old answer - the Settings tab kept
+  reporting the layout status bar for exactly this reason. Track the index from
+  the signal's own argument instead (`EditorWindow._page`).
+* **`set_no_show_all(True)` makes `show_all()` skip that widget entirely.** So
+  `chrome.show_all()` after setting the flag does nothing, and a toolbar hidden on
+  one tab can never come back. Show the subtree once *before* setting the flag,
+  then use `show()` / `hide()`.
+* **Gdk's `SUPER_MASK` is `1<<26`, not X's Mod4 (`1<<13`) and not Gdk's own
+  `MOD4_MASK` (`1<<21`).** GTK normalises the X state into its own bits, so
+  comparing a recorded event against Mod4 silently loses Super and stores `<Alt>`.
+  Shift, Control and Mod1 do match X bit-for-bit, which is what makes the
+  difference easy to miss.
+* **PyGObject has no `g_object_set_data()`** - `widget.set_data(...)` raises
+  `RuntimeError: Data access methods are unsupported`. A plain Python attribute on
+  the widget is the idiom.
+* A key recorder needs the window's own shortcuts out of the way: a toplevel's
+  `key-press-event` runs *before* propagation reaches the focused widget, so
+  returning `True` there would swallow every keystroke the recorder is waiting
+  for. Ask the recorder whether it is capturing and return `False`.
+
+## Desktop integration
+
+* **A `.desktop` `Exec=` line cannot find a Python package on its own.** A login
+  session has no `PYTHONPATH` and no idea where a checkout lives, so
+  `Exec=/usr/bin/env python3 -m fancyzones run` launches something that exits
+  immediately - silently, with no notification, and the only symptom is that
+  nothing ever snaps. Point both the menu entry and the autostart entry at a
+  generated shim that exports `PYTHONPATH` itself (`installer.py`).
+* **Test that path the way logind will run it**: `env -i ~/.local/bin/fancy-zones
+  --help`. Inheriting the test runner's environment proves nothing;
+  `tools/test_install.py` runs the launcher with `env -i` for exactly that reason.
 
 ## Traps that bit the test harness
 

@@ -10,7 +10,8 @@
     fancy-zones doctor         environment sanity check
     fancy-zones set KEY VALUE  change one setting (no value prints it)
     fancy-zones wm-tile off    stop the WM tiling edge drops itself
-    fancy-zones editor         graphical layout editor
+    fancy-zones editor         graphical layout editor (Settings tab too)
+    fancy-zones install ...    launcher on PATH, menu entry, icon, autostart
     fancy-zones autostart ...  install/remove the login autostart entry
 """
 
@@ -22,14 +23,17 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
+from typing import Callable
 
 from Xlib import Xatom
 
-from .config import Config, config_path
+from .config import Config, config_path, pid_alive, read_status
 from .defaults import seed
 from .display import list_monitors
 from .xwin import XWin
+
+#: A setting addressed by name: read it, or write a new value to it.
+_Holder = tuple[Callable[[], object], Callable[[object], None]]
 
 
 # --------------------------------------------------------------------- helpers
@@ -219,6 +223,33 @@ def cmd_doctor(_args) -> int:
             "(fix: fancy-zones wm-tile off)"
         )
 
+    from . import installer
+
+    inst = installer.status()
+    where = str(inst["launcher"]) if inst["launcher"] else None
+    print(f"installed     {where or 'no (run: fancy-zones install)'}")
+    if inst["launcher"] and not inst["on_path"]:
+        notes.append("~/.local/bin is not on PATH, so `fancy-zones` will not be "
+                     "found in a terminal")
+    if not inst["autostart"]:
+        notes.append("no login autostart entry (fancy-zones autostart install)")
+
+    report = read_status()
+    if report and report.get("running") and pid_alive(report.get("pid")):
+        # A note means a note: a binding that installed only for some lock-key
+        # states is worth reporting even though it technically works.
+        refused = [str(b.get("note")) for b in report.get("bindings", [])
+                   if b.get("note") or not b.get("ok")]
+        refused += [str(n) for n in report.get("zone_key_failures", [])]
+        state = ("all bindings live" if not refused
+                 else f"{len(refused)} shortcut(s) not fully bound: "
+                      + "; ".join(refused))
+        print(f"daemon        running (pid {report.get('pid')}), {state}")
+        for note in refused:
+            notes.append(f"shortcut: {note}")
+    else:
+        print("daemon        not running (fancy-zones run)")
+
     for n in notes:
         print(f"note          {n}")
     for p in problems:
@@ -254,8 +285,30 @@ def _gsettings_set(schema: str, key: str, value: str) -> tuple[bool, str]:
     return out.returncode == 0, (out.stderr or "").strip()
 
 
+def _settable(settings) -> dict[str, _Holder]:
+    """Every name ``set`` accepts, with a getter and a setter for it.
+
+    Scalar settings are addressed by their own name; the two dicts that hold
+    user-facing strings are addressed through them (``hotkeys.restore``,
+    ``colors.fill``), because typing a whole dict on the command line is not
+    something anyone should have to do.
+    """
+    out: dict[str, _Holder] = {}
+    for key, val in vars(settings).items():
+        if isinstance(val, (bool, int, str)):
+            out[key] = (lambda k=key: getattr(settings, k),
+                        lambda v, k=key: setattr(settings, k, v))
+        elif isinstance(val, dict) and all(isinstance(v, str) for v in val.values()):
+            for inner in val:
+                out[f"{key}.{inner}"] = (
+                    lambda k=key, i=inner: getattr(settings, k).get(i),
+                    lambda v, k=key, i=inner: getattr(settings, k).__setitem__(i, v),
+                )
+    return out
+
+
 def cmd_set(args) -> int:
-    """Change one scalar setting, or print it when no value is given.
+    """Change one setting, or print it when no value is given.
 
     The value is coerced to the type already stored there and then pushed back
     through ``Settings.from_json``, so the same clamping the daemon applies at
@@ -265,18 +318,18 @@ def cmd_set(args) -> int:
     from .config import Settings
 
     cfg = Config.load()
-    current = getattr(cfg.settings, args.key, None) if args.key else None
-    known = {k: v for k, v in vars(cfg.settings).items()
-             if not isinstance(v, (dict, list))}
+    holders = _settable(cfg.settings)
     if not args.key:
-        for key, val in sorted(known.items()):
-            print(f"{key:20s} {val!r}")
+        for key in sorted(holders):
+            print(f"{key:26s} {holders[key][0]()!r}")
         return 0
-    if args.key not in known:
+    if args.key not in holders:
         print(f"unknown setting {args.key!r}. Known settings:", file=sys.stderr)
-        for key in sorted(known):
+        for key in sorted(holders):
             print(f"  {key}", file=sys.stderr)
         return 2
+    get, put = holders[args.key]
+    current = get()
     if args.value is None:
         print(f"{args.key} = {current!r}")
         return 0
@@ -296,16 +349,19 @@ def cmd_set(args) -> int:
         print(f"{args.key}: {exc}", file=sys.stderr)
         return 2
 
-    setattr(cfg.settings, args.key, value)
+    put(value)
     cfg.settings = Settings.from_json(cfg.settings.to_json())
     path = cfg.save()
-    got = getattr(cfg.settings, args.key)
+    got = get()
     note = "" if got == value else f"  (clamped from {value!r})"
     print(f"{args.key}: {was!r} -> {got!r}{note}")
     if args.key in ("gap", "margin"):
         # Layouts carry their own gap/margin, which win over these defaults.
         print("note: each layout keeps its own gap/margin - change those in the "
               "editor; this only sets the default for new layouts")
+    elif args.key.startswith("hotkeys.") and got:
+        # Say what the daemon will do with it, not just that it was written.
+        print("note: quotes help - fancy-zones set hotkeys.restore '<Super><Alt>u'")
     print("saved; a running daemon picks this up within two seconds")
     return 0
 
@@ -346,33 +402,66 @@ def cmd_wm_tile(args) -> int:
 
 
 # --------------------------------------------------------------------- autostart
-AUTOSTART = """[Desktop Entry]
-Type=Application
-Name=Fancy Zones
-Comment=Custom window zones for X11 desktops
-Exec={exec}
-Icon=preferences-system-windows
-Terminal=false
-X-GNOME-Autostart-enabled=true
-"""
+# The .desktop templates live in installer.py now, shared with `install`.
 
 
 def cmd_autostart(args) -> int:
-    dest = Path.home() / ".config" / "autostart" / "fancy-zones.desktop"
+    """Start the daemon at login - through the launcher, so it really runs.
+
+    Kept as its own command because it is the first thing to try after installing,
+    but the file it writes comes from installer.py now: the old hand-written entry
+    said ``Exec=/usr/bin/env python3 -m fancyzones run``, which a login session
+    cannot resolve, so autostart appeared to work and did nothing.
+    """
+    from . import installer
+
     if args.action == "remove":
-        if dest.exists():
-            dest.unlink()
-            print(f"removed {dest}")
+        gone = [p for p in installer.remove(keep_autostart=False)
+                if p.name == f"{installer.APP_ID}.desktop"
+                and "autostart" in str(p.parent)]
+        print(f"removed {gone[0]}" if gone else "no autostart entry was installed")
         return 0
-    root = Path(__file__).resolve().parent.parent
-    entry = AUTOSTART.format(
-        exec=f"{sys.executable} -m fancyzones run"
-        if os.environ.get("VIRTUAL_ENV")
-        else f"/usr/bin/env python3 -m fancyzones run"
-    )
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(entry)
-    print(f"wrote {dest}\n(project: {root})")
+    wrote = installer.install(autostart=True)
+    print(f"autostart -> {wrote['autostart']}")
+    print(f"  runs     {wrote['launcher']} run")
+    print("Takes effect at the next login; start it now with "
+          "`fancy-zones run` (or log out and back in).")
+    return 0
+
+
+def cmd_install(args) -> int:
+    """Launcher on PATH, menu entry, icon, and optionally autostart."""
+    from . import installer
+
+    if args.action == "remove":
+        gone = installer.remove()
+        for path in gone:
+            print(f"removed {path}")
+        if not gone:
+            print("nothing was installed")
+        return 0
+
+    wrote = installer.install(autostart=not args.no_autostart)
+    for name, path in wrote.items():
+        print(f"wrote {path}")
+    print(f"\nproject: {installer.repo_root()}")
+    st = installer.status()
+    if not st["on_path"]:
+        print("\n~/.local/bin is not on your PATH yet - add this to ~/.profile:")
+        print('  export PATH="$HOME/.local/bin:$PATH"')
+    print("\nThe menu entry opens the editor; the daemon starts at login"
+          + ("" if not args.no_autostart else " (autostart skipped)"))
+    return 0
+
+
+def cmd_install_status(_args) -> int:
+    from . import installer
+
+    st = installer.status()
+    for name in ("launcher", "menu", "icon", "autostart"):
+        path = st.get(name)
+        print(f"{name:10s} {path if path else '-  not installed'}")
+    print(f"{'on PATH':10s} {'yes' if st['on_path'] else 'no - ~/.local/bin'}")
     return 0
 
 
@@ -479,6 +568,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("autostart", help="install/remove login autostart")
     sp.add_argument("action", choices=["install", "remove"], nargs="?", default="install")
     sp.set_defaults(func=cmd_autostart)
+
+    sp = sub.add_parser(
+        "install",
+        help="launcher on PATH, menu entry and icon (and autostart)",
+        description=(
+            "The project stays a checkout; this writes ~/.local/bin/fancy-zones "
+            "plus a menu entry and icon that call it. Re-run it after moving the "
+            "project. No pip, no root."
+        ),
+    )
+    sp.add_argument("action", choices=["install", "remove", "status"],
+                    nargs="?", default="install")
+    sp.add_argument("--no-autostart", action="store_true",
+                    help="install the launcher and menu entry only")
+    sp.set_defaults(func=lambda a: (cmd_install(a) if a.action != "status"
+                                    else cmd_install_status(a)))
 
     sp = sub.add_parser("test-window", help="map a throwaway window for testing")
     sp.add_argument("--x", type=int, default=2300)

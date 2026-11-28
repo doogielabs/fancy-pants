@@ -14,10 +14,11 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones._gi import Gtk  # noqa: E402
+from fancyzones._gi import Gdk, Gtk  # noqa: E402
 from fancyzones.config import Config  # noqa: E402
 from fancyzones.editor import MIN_FRACTION, EditorWindow  # noqa: E402
 
@@ -55,6 +56,163 @@ def invariants(canvas, label: str, r: Report) -> None:
                     f"{z.w:.3f}x{z.h:.3f}")
             return
     r.check(f"{label}: {len(canvas.zones)} zone(s) all inside the display", True)
+
+
+def settings_tests(win, r: Report) -> None:
+    """The Settings tab: does what is on screen match what gets written?"""
+    from fancyzones.config import Settings
+    from fancyzones.settingspage import SettingsPage
+
+    print("\nsettings tab")
+    page = win.settings_page
+    cfg = win.cfg
+    escape = types.SimpleNamespace(keyval=Gdk.KEY_Escape, state=0)
+
+    r.check("Settings is one more tab, after the displays",
+            win.notebook.get_n_pages() == len(win.monitors) + 1
+            and win.notebook.get_tab_label(
+                win.notebook.get_nth_page(len(win.monitors))).get_text() == "Settings")
+
+    # GTK emits switch-page *before* the change lands, which is why the editor
+    # tracks the index itself; get_current_page() would still say the old tab.
+    win.notebook.set_current_page(len(win.monitors))
+    pump(4)
+    r.check("showing Settings hides the zone toolbar and is noticed",
+            win.on_settings and not win.layout_chrome.get_visible())
+    zones_before = len(win._canvas().zones)
+    handled = win._on_key(win, types.SimpleNamespace(keyval=Gdk.KEY_x, state=0))
+    r.check("zone shortcuts do nothing while Settings is visible",
+            not handled and len(win._canvas().zones) == zones_before)
+    win.notebook.set_current_page(0)
+    pump(4)
+    r.check("going back to a display brings the toolbar back",
+            not win.on_settings and win.layout_chrome.get_visible())
+
+    # --- loading: Xlib and Gdk number the same modifiers differently ---------
+    cfg.settings.hotkeys["zone_prefix"] = "<Super><Alt>"
+    page.sync()
+    state = {n: c.get_active() for n, c in page.prefix_checks.items()}
+    r.check("the prefix checkboxes read <Super><Alt> correctly",
+            state["Super"] and state["Alt"] and not state["Ctrl"]
+            and not state["Shift"], str(state))
+
+    # --- recording ------------------------------------------------------------
+    btn = page.binds["editor"]
+    original = cfg.settings.hotkeys["editor"]
+    btn._begin()
+    r.check("clicking a binding starts capturing", page.capturing)
+    btn._on_key(btn, types.SimpleNamespace(keyval=Gdk.KEY_Shift_L,
+                                           state=Gdk.ModifierType.SHIFT_MASK))
+    r.check("a bare modifier does not finish it",
+            page.capturing and cfg.settings.hotkeys["editor"] == original)
+
+    # The editor's own shortcuts must stay out of the way mid-recording: 'x'
+    # would otherwise split a zone on a tab where no zones are even visible.
+    handled = win._on_key(win, types.SimpleNamespace(keyval=Gdk.KEY_x, state=0))
+    r.check("the window's shortcuts defer to the recorder",
+            not handled and len(win._canvas().zones) == zones_before)
+
+    btn._on_key(btn, types.SimpleNamespace(
+        keyval=Gdk.KEY_q, state=0))
+    r.check("a key with no modifier is refused",
+            cfg.settings.hotkeys["editor"] == original and page.capturing,
+            f"label={btn.get_label()!r}")
+    # GTK delivers Super as SUPER_MASK (1<<26), not the X Mod4 bit or Gdk's own
+    # MOD4_MASK - using those leaves the recorder seeing only <Alt>.
+    super_alt = Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.MOD1_MASK
+    btn._on_key(btn, types.SimpleNamespace(keyval=Gdk.KEY_c, state=super_alt))
+    r.check("a combination another action already owns is refused",
+            cfg.settings.hotkeys["editor"] == original and page.capturing,
+            f"label={btn.get_label()!r}")
+    alt_ctrl = Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.CONTROL_MASK
+    btn._on_key(btn, types.SimpleNamespace(keyval=Gdk.KEY_j, state=alt_ctrl))
+    r.check("a free combination is stored and shown",
+            cfg.settings.hotkeys["editor"] == "<Alt><Ctrl>j"
+            and btn.get_label() == "<Alt><Ctrl>j" and not page.capturing,
+            f"stored={cfg.settings.hotkeys['editor']}")
+    r.check("editing a shortcut marks the window unsaved", win._dirty)
+
+    btn._begin()
+    btn._on_key(btn, escape)
+    r.check("Escape cancels without changing anything",
+            not page.capturing and cfg.settings.hotkeys["editor"] == "<Alt><Ctrl>j")
+
+    # --- behaviour controls ---------------------------------------------------
+    page.w_zone_spanning.set_active(False)
+    r.check("unticking spanning reaches the config",
+            cfg.settings.zone_spanning is False)
+    page.w_zone_spanning.set_active(True)
+
+    page.w_span_tolerance_px.set_value(999)
+    r.check("the tolerance spinner cannot exceed what the daemon accepts",
+            cfg.settings.span_tolerance_px <= 120,
+            f"value={cfg.settings.span_tolerance_px}")
+
+    page.radios["overlap"].set_active(True)
+    r.check("the swap modifier is inert when nothing swaps on a key",
+            cfg.settings.swap_on_drop == "overlap"
+            and not page.w_swap_modifier.get_sensitive())
+    page.radios["modifier"].set_active(True)
+    r.check("and live again for the mode that needs it",
+            page.w_swap_modifier.get_sensitive())
+
+    page.w_zone_cycle.set_active(False)
+    r.check("turning stack cycling off greys out its two shortcuts",
+            not page.binds["cycle_stack"].get_sensitive()
+            and not page.binds["cycle_stack_back"].get_sensitive())
+    page.w_zone_cycle.set_active(True)
+
+    for c in page.prefix_checks.values():
+        c.set_active(False)
+    r.check("an empty zone prefix is refused (it would eat the number row)",
+            cfg.settings.hotkeys["zone_prefix"] != "",
+            repr(cfg.settings.hotkeys["zone_prefix"]))
+    page.prefix_checks["Super"].set_active(True)
+    page.prefix_checks["Alt"].set_active(True)
+    r.check("a valid prefix is written",
+            cfg.settings.hotkeys["zone_prefix"] == "<Super><Alt>",
+            cfg.settings.hotkeys["zone_prefix"])
+
+    # --- restore defaults ------------------------------------------------------
+    cfg.settings.gap = 33
+    cfg.settings.hotkeys["editor"] = "<Alt><Ctrl>j"
+    page.reset_behaviour()
+    r.check("restore behaviour resets the values",
+            cfg.settings.gap == Settings.defaults().gap)
+    r.check("but leaves the shortcuts you just made",
+            cfg.settings.hotkeys["editor"] == "<Alt><Ctrl>j")
+    page.reset_shortcuts()
+    r.check("restore shortcuts puts every binding back",
+            cfg.settings.hotkeys == Settings.defaults().hotkeys)
+    r.check("and the buttons show the defaults",
+            page.binds["editor"].get_label() == "<Super><Alt>z",
+            page.binds["editor"].get_label())
+
+    # --- what the daemon reports ----------------------------------------------
+    fake = {"running": True, "pid": os.getpid(), "hotkeys_on": True,
+            "bindings": [{"action": "editor", "label": "open editor",
+                          "spec": "<Super><Alt>z", "ok": False,
+                          "note": "already bound by another program"}],
+            "zone_key_failures": []}
+    probe = SettingsPage(cfg, status_reader=lambda: fake)
+    pump(2)
+    r.check("a binding the daemon could not install is flagged",
+            "⚠" in probe.binds["editor"].get_label(),
+            probe.binds["editor"].get_label())
+    r.check("with the reason on the tooltip",
+            "another program" in (probe.binds["editor"].get_tooltip_text() or ""))
+
+    dead = dict(fake, pid=2147483647)
+    probe2 = SettingsPage(cfg, status_reader=lambda: dead)
+    r.check("a status file left by a dead daemon is not trusted",
+            "not running" in probe2.daemon_label.get_text(),
+            probe2.daemon_label.get_text())
+
+    live = dict(fake, bindings=[])
+    probe3 = SettingsPage(cfg, status_reader=lambda: live)
+    r.check("a clean report says so",
+            "every binding is live" in probe3.daemon_label.get_text(),
+            probe3.daemon_label.get_text())
 
 
 def main() -> int:
@@ -187,6 +345,8 @@ def main() -> int:
         worst = max(worst, *(abs(a - b) for a, b in zip(s.as_tuple(), expect)))
     r.check("editor cells match the zones the daemon will use", worst <= 1.5,
             f"worst difference {worst:.2f}px over {len(canvas.zones)} zones")
+
+    settings_tests(win, r)
 
     win.destroy()
     total = r.ok + len(r.bad)

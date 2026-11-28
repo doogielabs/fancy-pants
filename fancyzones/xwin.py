@@ -752,9 +752,27 @@ class XWin:
             self.root.ungrab_key(X.AnyKey, X.AnyModifier)
         self.d.flush()
 
+    #: Modifier tokens a binding may start with. Kept as a table rather than
+    #: inline so an unknown one can be rejected instead of ignored.
+    MOD_TOKENS = {
+        "shift": X.ShiftMask,
+        "ctrl": X.ControlMask,
+        "control": X.ControlMask,
+        "alt": X.Mod1Mask,
+        "super": X.Mod4Mask,
+        "meta": X.Mod4Mask,
+        "hyper": X.Mod4Mask,
+    }
+
     @staticmethod
     def parse_binding(text: str) -> tuple[int, int] | None:
-        """``'<Super><Alt>1'`` -> ``(keysym, modifier_mask)``."""
+        """``'<Super><Alt>1'`` -> ``(keysym, modifier_mask)``.
+
+        An unrecognised ``<...>`` token makes the whole binding invalid. Treating
+        it as no modifier would be worse than refusing it: ``<Super><F12>`` - a
+        plausible typo, since the key looks like the modifiers - would quietly
+        bind a bare ``F12``, swallowing it from every application.
+        """
         mods = 0
         rest = text.strip()
         while rest.startswith("<"):
@@ -762,15 +780,9 @@ class XWin:
             if end < 0:
                 return None
             token = rest[1:end].lower()
-            mods |= {
-                "shift": X.ShiftMask,
-                "ctrl": X.ControlMask,
-                "control": X.ControlMask,
-                "alt": X.Mod1Mask,
-                "super": X.Mod4Mask,
-                "meta": X.Mod4Mask,
-                "hyper": X.Mod4Mask,
-            }.get(token, 0)
+            if token not in XWin.MOD_TOKENS:
+                return None
+            mods |= XWin.MOD_TOKENS[token]
             rest = rest[end + 1 :]
         if not rest:
             return None

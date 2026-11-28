@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 from ._gi import GLib, Gtk
-from .config import Config, config_path
+from .config import Config, config_path, write_status
 from .defaults import seed
 from .display import list_monitors
 from .engine import Engine
@@ -67,6 +67,17 @@ class App:
         except OSError:
             return 0.0
 
+    def publish_status(self, running: bool = True) -> None:
+        """Report which shortcuts actually took, for the editor's Settings tab.
+
+        The editor cannot test a binding itself: X has no query for who holds a
+        root-window grab, and this process holds them all. It reads our word for
+        it instead - including that the feature is off, which is not the same as
+        a binding having failed. Hotkeys builds the payload so the writer and the
+        reader cannot drift apart on key names.
+        """
+        write_status(self.hotkeys.status_payload(running))
+
     # -------------------------------------------------------------------- run
     def run(self) -> int:
         self.xw.select_events(key_events=True)
@@ -76,6 +87,7 @@ class App:
                 log.debug("keybind %s", line)
             for bad in self.hotkeys.failed:
                 log.warning("could not bind %s", bad)
+        self.publish_status()
 
         # X socket -> event drain. Also drained on the tick, because python-xlib
         # can hold buffered events without the fd being readable.
@@ -141,6 +153,9 @@ class App:
         self._source_ids.clear()
         self.hotkeys.uninstall()
         self.overlay.destroy()
+        # Say so, or the editor keeps showing "every binding is live" from the
+        # last report long after the daemon went away.
+        self.publish_status(running=False)
 
     # ------------------------------------------------------------------ callbacks
     def _drain_x(self) -> None:
@@ -195,6 +210,7 @@ class App:
         )
         if self.cfg.settings.enable_hotkeys:
             self.hotkeys.install()
+        self.publish_status()
         log.info("reloaded %s", config_path())
 
     # -------------------------------------------------------------------- actions

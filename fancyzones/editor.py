@@ -19,6 +19,12 @@ on a third of a 4K panel by hand is miserable.
 
 Nothing is written until you save, so experimenting is free. The daemon watches
 config.json and reloads it, so a save takes effect immediately.
+
+The last tab, **Settings**, holds behaviour (gaps at the display edge, spanning,
+stacking versus swapping), every keyboard shortcut - click one and press a new
+combination - and the restore-defaults buttons. Its shortcuts are deliberately
+kept away from the drawing tabs: while Settings is visible, the keys above do
+nothing to your zones.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from .config import Config, Layout, config_path
 from .defaults import seed, templates
 from .display import Monitor, list_monitors
 from .geometry import Rect, ZoneFrac, grid
+from .settingspage import SettingsPage
 
 MIN_FRACTION = 0.04      # smallest allowed zone
 SNAP_PCT = 0.018         # snap-to-edge tolerance
@@ -511,21 +518,41 @@ class EditorWindow(Gtk.Window):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(root)
-        root.pack_start(self._build_toolbar(), False, False, 0)
-        root.pack_start(self._build_options(), False, False, 0)
+        # Everything that only makes sense while drawing zones; hidden on the
+        # Settings tab so its shortcuts cannot act on a layout you are not looking
+        # at. Show it once, then refuse show_all(): no_show_all makes show_all()
+        # skip this widget *entirely*, so calling it later would never bring the
+        # bar back - and without the flag, win.show_all() would undo the hide.
+        self.layout_chrome = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.layout_chrome.pack_start(self._build_toolbar(), False, False, 0)
+        self.layout_chrome.pack_start(self._build_options(), False, False, 0)
+        root.pack_start(self.layout_chrome, False, False, 0)
+        self.layout_chrome.show_all()
+        self.layout_chrome.set_no_show_all(True)
 
         self.notebook = Gtk.Notebook()
-        self.notebook.connect("switch-page", lambda *_a: self._sync_controls())
+        self.notebook.connect("switch-page", self._on_page)
         root.pack_start(self.notebook, True, True, 0)
 
         self.canvases: dict[str, ZoneCanvas] = {}
         for m in self.monitors:
-            canvas = ZoneCanvas(m, self._base_layout(m), on_change=self._refresh_status,
+            canvas = ZoneCanvas(m, self._base_layout(m), on_change=self._mark_dirty,
                                 edge_full=self.cfg.settings.edge_gap == "full")
             scrolled = Gtk.ScrolledWindow()
             scrolled.add(canvas)
             self.notebook.append_page(scrolled, Gtk.Label(label=m.name))
             self.canvases[m.key] = canvas
+
+        # Behaviour, shortcuts and defaults live on their own tab: the display
+        # tabs are for drawing zones and nothing else.
+        self.settings_page = SettingsPage(self.cfg, on_change=self._mark_dirty)
+        self.notebook.append_page(self.settings_page,
+                                  Gtk.Label(label="Settings"))
+        # Which tab is showing. Tracked by hand because GTK emits "switch-page"
+        # *before* the change lands, so get_current_page() inside that handler -
+        # and everywhere downstream of it - still reports the tab being left.
+        self._page = 0
+        self._dirty = False
 
         self.status = Gtk.Label(xalign=0, margin=8)
         root.pack_start(self.status, False, False, 0)
@@ -533,6 +560,11 @@ class EditorWindow(Gtk.Window):
         self._ready = True
         self._sync_controls()
         self._refresh_status()
+
+    @property
+    def on_settings(self) -> bool:
+        """Is the Settings tab the visible one?"""
+        return self._page >= len(self.monitors)
 
     # ------------------------------------------------------------------ chrome
     def _button(self, label: str, fn, box: Gtk.Box) -> None:
@@ -555,11 +587,18 @@ class EditorWindow(Gtk.Window):
         self._button("Delete", lambda: self._canvas().delete_selected(), bar)
         self._button("Clear", lambda: self._canvas().clear_zones(), bar)
         self._button("Undo", lambda: self._canvas().undo(), bar)
+        self._button("Reset layout", self._reset_layout, bar)
         bar.pack_end(Gtk.Separator(), False, False, 6)
         save = Gtk.Button(label="Save")
         save.get_style_context().add_class("suggested-action")
+        save.set_tooltip_text("Write config.json and close (Enter)")
         save.connect("clicked", lambda *_a: (self.save(), Gtk.main_quit()))
         bar.pack_end(save, False, False, 0)
+        apply_btn = Gtk.Button(label="Apply")
+        apply_btn.set_tooltip_text("Write config.json and keep editing; a running "
+                                   "daemon reloads within two seconds")
+        apply_btn.connect("clicked", lambda *_a: self.save())
+        bar.pack_end(apply_btn, False, False, 0)
         return bar
 
     def _build_options(self) -> Gtk.Box:
@@ -580,8 +619,33 @@ class EditorWindow(Gtk.Window):
 
     # ------------------------------------------------------------------ helpers
     def _canvas(self) -> ZoneCanvas:
-        idx = max(0, self.notebook.get_current_page())
+        """The canvas the display tabs are editing.
+
+        The Settings tab has no canvas of its own, so it keeps acting on the last
+        display that was visible - which matters because its shortcuts are inert
+        there anyway (see _on_key), but the toolbar buttons still need a target.
+        """
+        idx = self._display_page if self.on_settings else self._page
         return self.canvases[self.monitors[idx].key]
+
+    def _on_page(self, _notebook, _page, index: int) -> None:
+        if not self._ready:
+            return          # GTK emits switch-page while pages are being added
+        self._page = index              # see the note where it is initialised
+        settings = index >= len(self.monitors)
+        if not settings:
+            self._display_page = index
+            self.layout_chrome.show()
+        else:
+            self.layout_chrome.hide()
+            self.settings_page.refresh_status()
+        self._sync_controls()
+        self._refresh_status()
+
+    def _mark_dirty(self, _canvas=None) -> None:
+        """Called by canvases (with themselves) and the settings page (without)."""
+        self._dirty = True
+        self._refresh_status()
 
     def _base_layout(self, monitor: Monitor) -> Layout:
         lay = self.cfg.layout_for(monitor.key)
@@ -603,12 +667,21 @@ class EditorWindow(Gtk.Window):
     def _refresh_status(self, _canvas=None) -> None:
         if not self._ready:
             return
+        if self.on_settings:
+            self.status.set_text(
+                "settings  ·  nothing is written until you Apply or Save"
+                f"  ·  {config_path()}"
+                + ("  ·  unsaved changes" if self._dirty else "")
+            )
+            return
         c = self._canvas()
         selected = f"  ·  {len(c.selected)} selected" if c.selected else ""
         self.status.set_text(
             f"{c.monitor.name}: {len(c.zones)} zone(s){selected}"
             f"  ·  gap {c.gap_px}px  margin {c.margin_px}px"
-            f"  ·  drag to draw, edges to resize  ·  Enter saves to {config_path()}"
+            "  ·  drag to draw, edges to resize"
+            + ("  ·  unsaved changes" if self._dirty else "")
+            + f"  ·  Enter saves to {config_path()}"
         )
 
     # ------------------------------------------------------------------ actions
@@ -633,6 +706,20 @@ class EditorWindow(Gtk.Window):
         self._canvas().queue_draw()
         self._refresh_status()
 
+    def _reset_layout(self) -> None:
+        """Back to the stock grid for this display - undoable like anything else."""
+        c = self._canvas()
+        name = ("Portrait · 2 x 3 grid" if c.monitor.portrait
+                else "Landscape · 3 x 2 grid")
+        zones = list(templates().get(name, []))
+        if not zones:
+            return
+        c.push_undo()
+        c.zones = zones
+        c.selected.clear()
+        c.queue_draw()
+        self._mark_dirty()
+
     def save(self) -> int:
         for m in self.monitors:
             canvas = self.canvases[m.key]
@@ -640,8 +727,10 @@ class EditorWindow(Gtk.Window):
                 continue          # never wipe a working layout by accident
             self.cfg.assign(m.key, canvas.build_layout())
         path = self.cfg.save()
+        self._dirty = False
         if self._ready:
-            self.status.set_text(f"saved to {path}")
+            self.status.set_text(f"saved to {path}  ·  a running daemon reloads "
+                                 "within two seconds")
         return 0
 
     def _on_key(self, _w, ev) -> bool:
@@ -653,11 +742,18 @@ class EditorWindow(Gtk.Window):
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
         name = Gdk.keyval_name(ev.keyval) or ""
 
-        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            self.save()
+        # The Settings tab owns its keys: a recorder needs the raw keypress, and
+        # none of the shortcuts below may touch zones the user is not looking at.
+        if self.settings_page.capturing:
+            return False
+        if name == "Escape":
             Gtk.main_quit()
             return True
-        if name == "Escape":
+        if self.on_settings:
+            return False
+
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.save()
             Gtk.main_quit()
             return True
         if ctrl and name.lower() == "z":
