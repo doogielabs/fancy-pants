@@ -193,6 +193,11 @@ def _x_fd(xw) -> int | None:
         return None
 
 
+def _fmt_extents(e: tuple[int, int, int, int]) -> str:
+    """`16,16,10,32` - left, right, top, bottom, the order GTK uses."""
+    return ",".join(str(int(v)) for v in e)
+
+
 def cmd_doctor(_args) -> int:
     problems: list[str] = []
     notes: list[str] = []
@@ -261,6 +266,35 @@ def cmd_doctor(_args) -> int:
         except Exception:
             pass
         print(f"compositing   {'yes (RGBA overlay)' if rgba else 'unknown'}")
+
+        # Decoration: the one thing that makes a snapped window look wrong in a way
+        # the log cannot show, because "off by 0px" is measured with the same number
+        # that placed it. Only printed when some window's claims and our belief
+        # disagree - which is precisely the "it sits smaller than the tile" case.
+        odd = []
+        for info in xw.managed():
+            claims, used = xw.decoration_claims(info.xid)
+            if claims["net"] == used and not claims["gtk"]:
+                continue
+            why = []
+            if any(claims["net"]) and claims["net"] != used:
+                why.append(f"claims _NET_FRAME_EXTENTS {claims['net']}"
+                           + ("" if claims["reparented"] else " but nothing reparents it"))
+            if claims["gtk"]:
+                why.append(f"a {_fmt_extents(claims['gtk'])} shadow painted "
+                           "inside its own window")
+            if not why:
+                continue     # a zero net claim is not a claim
+            title = info.title or hex(info.xid)
+            odd.append(f"{title[:40]}{'…' if len(title) > 40 else ''}: "
+                       + "; ".join(why))
+        if odd:
+            print(f"decoration    {len(odd)} window(s) describe their own decoration "
+                  "differently from what we place by")
+            for line in odd[:6]:
+                print(f"  - {line}")
+            if len(odd) > 6:
+                print(f"  - … {len(odd) - 6} more")
     except Exception as exc:
         problems.append(f"cannot open X display: {exc}")
 

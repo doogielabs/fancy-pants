@@ -51,6 +51,29 @@ _P_RESIZE_INC = 1 << 4
 _P_BASE_SIZE = 1 << 6
 
 
+def visible_for(rect: Rect, extents: tuple[int, int, int, int]) -> Rect:
+    """What the user sees, given the client rect and :meth:`XWin.extents`.
+
+    Extents are positive when the decoration is painted *outside* the client (a WM
+    titlebar) and negative when the client carries its own margin *inside* it (a
+    GTK CSD shadow), so one formula covers both: the visible rect is the client
+    moved out by the left/top amount and grown by the total.
+    """
+    l, r, t, b = extents
+    return Rect(rect.x - l, rect.y - t, rect.w + l + r, rect.h + t + b)
+
+
+def client_for_visible(target: Rect, extents: tuple[int, int, int, int]) -> Rect:
+    """Inverse of :func:`visible_for`: where the client must go for ``target``.
+
+    A CSD window therefore has to be placed *outside* the zone and made larger than
+    it - the only way its visible bounds can end up exactly on the zone.
+    """
+    l, r, t, b = extents
+    return Rect(target.x + l, target.y + t,
+                max(1, target.w - l - r), max(1, target.h - t - b))
+
+
 @dataclass
 class WindowInfo:
     xid: int
@@ -71,16 +94,12 @@ class WindowInfo:
         """
         if self.outer is not None:
             return self.outer
-        l, r, t, b = self.extents
-        return Rect(self.rect.x - l, self.rect.y - t,
-                    self.rect.w + l + r, self.rect.h + t + b)
+        return visible_for(self.rect, self.extents)
 
     @property
     def visible(self) -> Rect:
         """What the user sees: client area plus the reported decoration."""
-        l, r, t, b = self.extents
-        return Rect(self.rect.x - l, self.rect.y - t,
-                    self.rect.w + l + r, self.rect.h + t + b)
+        return visible_for(self.rect, self.extents)
 
     @property
     def key(self) -> str:
@@ -99,6 +118,7 @@ class XWin:
             "_NET_ACTIVE_WINDOW",
             "_NET_MOVERESIZE_WINDOW",
             "_NET_FRAME_EXTENTS",
+            "_GTK_FRAME_EXTENTS",
             "_NET_WM_NAME",
             "_NET_WM_WINDOW_TYPE",
             "_NET_WM_STATE",
@@ -275,8 +295,7 @@ class XWin:
             rect = self.rect_in_root(xid)
             if rect is None:
                 return None
-            l, r, t, b = self.extents(xid)
-            return Rect(rect.x - l, rect.y - t, rect.w + l + r, rect.h + t + b)
+            return visible_for(rect, self.extents(xid))
         return self.rect_in_root(frame)
 
     def visible_rect(self, xid: int) -> Rect | None:
@@ -290,8 +309,7 @@ class XWin:
         rect = self.rect_in_root(xid)
         if rect is None:
             return None
-        l, r, t, b = self.extents(xid)
-        return Rect(rect.x - l, rect.y - t, rect.w + l + r, rect.h + t + b)
+        return visible_for(rect, self.extents(xid))
 
     def frame_offset(self, xid: int) -> tuple[int, int] | None:
         """Where the client sits inside its parent frame, in pixels.
@@ -337,29 +355,49 @@ class XWin:
         return None
 
     def extents(self, xid: int) -> tuple[int, int, int, int]:
-        """The decoration a placement has to allow for - **only if there is a
-        window that can actually paint it**.
+        """The decoration a placement has to allow for - **only if there is a window
+        that can paint it**, and signed by which side of the client it sits on.
 
-        ``_NET_FRAME_EXTENTS`` is a claim, and some applications make a claim about
-        a decoration the window manager never drew. Orca Slicer publishes 32 px on
-        top while sitting as a **direct child of the root**, reparented by nobody:
-        it draws its own title bar inside its client area. Believing the number put
-        the window a titlebar below the top of its zone - and, because the same
-        number is what verifies the placement, logged "off by 0px" the whole time.
+        Two ways these properties mislead, both measured on this desktop:
 
-        So check the claim against the tree. No frame window means no decoration:
-        the visible rectangle is the client rectangle, exactly as the user sees it.
-        Values are also clamped, because a wild one would otherwise turn into a
-        negative coordinate that cannot even be packed into the unsigned
-        ``_NET_MOVERESIZE_WINDOW`` payload.
+        * **a decoration that does not exist.** Orca Slicer publishes 32 px on top
+          while sitting as a direct child of the root, reparented by nobody: it
+          draws its own title bar inside its client area. Believing the number put
+          the window a titlebar below the top of its zone - and because the same
+          number is what verifies the placement, the daemon logged "off by 0px"
+          while the user watched the gap.
+        * **a margin on the inside of the client.** Discord reports no frame at all
+          but ``_GTK_FRAME_EXTENTS = 16,16,10,32``: GTK draws its drop shadow
+          *within* the window, so the client is bigger than what you see. Treating
+          that as nothing left the visible window inset by those margins inside
+          every tile - it "sits smaller than the zone".
+
+        So trust ``_NET_FRAME_EXTENTS`` only when a frame window exists to draw it,
+        and let a client-side margin count **negative**, because growing the client
+        past the zone is what makes the visible bounds match. Everything downstream -
+        placement, drop verification, drag hit-testing - derives from this one
+        number, which is why the check belongs here rather than at each call site.
+        Values are clamped too: a wild one could not even be packed into the
+        unsigned ``_NET_MOVERESIZE_WINDOW`` payload.
         """
         raw = self._raw_extents(xid)
-        if not any(raw):
-            return (0, 0, 0, 0)
         frame = self.frame_of(xid)
-        if frame is None or frame == xid:
-            return (0, 0, 0, 0)
-        return raw
+        if any(raw) and frame not in (None, xid):
+            return raw
+        shadow = self._shadow_extents(xid)
+        if shadow is not None:
+            return (-shadow[0], -shadow[1], -shadow[2], -shadow[3])
+        return (0, 0, 0, 0)
+
+    def _shadow_extents(self, xid: int) -> tuple[int, int, int, int] | None:
+        """``_GTK_FRAME_EXTENTS`` - left, right, top, bottom of client-side shadow."""
+        e = self._cardinals(self.win(xid), "_GTK_FRAME_EXTENTS")
+        if len(e) != 4:
+            return None
+        vals = [max(0, min(int(v), 4096)) for v in e]
+        if not any(vals):
+            return None
+        return (vals[0], vals[1], vals[2], vals[3])
 
     def _raw_extents(self, xid: int) -> tuple[int, int, int, int]:
         e = self._cardinals(self.win(xid), "_NET_FRAME_EXTENTS")
@@ -372,6 +410,22 @@ class XWin:
                 return 0
             return min(v, 4096)
         return (clamp(e[0]), clamp(e[1]), clamp(e[2]), clamp(e[3]))
+
+    def decoration_claims(self, xid: int) -> tuple[dict, tuple[int, int, int, int]]:
+        """What the window *claims* about its decoration, next to what we believe.
+
+        Only ever used for reporting: ``{"net": ..., "gtk": ..., "frame": ...}``
+        with the raw property values and whether a frame window exists to paint
+        them. When those disagree with :meth:`extents`, the reason is one of the two
+        lies documented there, and `doctor` can say so instead of the user guessing.
+        """
+        net = self._raw_extents(xid)
+        gtk = self._shadow_extents(xid)
+        frame = self.frame_of(xid)
+        return ({"net": net, "gtk": gtk,
+                 "frame": None if frame is None else int(frame),
+                 "reparented": frame not in (None, xid)},
+                self.extents(xid))
 
     def is_viewable(self, xid: int) -> bool:
         try:
@@ -572,8 +626,9 @@ class XWin:
             # Frame-position WM (Muffin/Cinnamon): position is the frame's top
             # left, size is the client's.
             Rect(target.x, target.y, target.w, max(60, target.h - t - b)),
-            # Client-position WM: both refer to the client area.
-            Rect(target.x - l, target.y - t, target.w, target.h),
+            # Client-position WM: see client_for_visible() - the same inverse used
+            # by the direct-configure fallback, so the two cannot drift apart.
+            client_for_visible(target, (l, r, t, b)).clamp_size(60, 60),
         )
         # Windows differ in which route works, and finding out costs a timeout.
         # Remember what worked for this window and try that first.
@@ -661,12 +716,9 @@ class XWin:
                 # a root-level window. In both cases the window's own geometry
                 # is root-relative, and to make the *visible* bounds match the
                 # target the client must sit inside it by the decoration size.
-                client.configure(
-                    x=target.x + l,
-                    y=target.y + t,
-                    width=max(1, target.w - l - r),
-                    height=max(1, target.h - t - b),
-                )
+                want = client_for_visible(target, (l, r, t, b))
+                client.configure(x=want.x, y=want.y,
+                                 width=want.w, height=want.h)
             else:
                 frame = self.win(frame_id)
                 fg = frame.get_geometry()

@@ -201,6 +201,15 @@ If a press you know you made is not counted, that is what happened. A prefix wit
 Super in it (`fancy-zones set hotkeys.zone_prefix '<Primary><Alt>'`) sidesteps it; so
 does dragging with Shift, which needs no chord at all.
 
+**A window that stops short of its zone.** Apps that draw their own title bar lie
+about their size in one of two directions, and both are now handled: Orca Slicer
+claims a 32 px titlebar the window manager never drew (the window used to sit a
+titlebar *below* the top), Discord asks GTK for a drop shadow painted *inside* its
+own window (the visible window used to sit inset by 16 px on the sides and 32 px on
+top). A snap now places what you see, not what the client claims, so both fill the
+tile exactly. If another app does the same, `fancy-zones doctor` prints what it
+believes about the focused window's decoration - see `docs/platform-notes.md`.
+
 **Reaching a window underneath another.** When two or three windows share one
 zone, the topmost covers the rest completely and clicking can never get to them.
 `Super+Alt+]` walks that group in the WM's own stacking order - each press brings

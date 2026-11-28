@@ -115,16 +115,35 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
 
 ## Geometry
 
-* **`_NET_FRAME_EXTENTS` is a claim, not evidence - and some clients claim a
-  decoration the WM never drew.** Orca Slicer publishes `(0, 0, 32, 0)` while sitting
-  as a **direct child of the root**, reparented by nobody, because it paints its own
-  title bar inside its client area. Believing it placed the window 32 px below the top
-  of every zone - and since the same number verifies the placement, the log said
-  "off by 0px" while the user watched the gap. So `XWin.extents()` asks the tree
-  first: **no frame window means no decoration**, and the visible rect is the client
-  rect. Everything (placement, drop verification, drag hit-testing) derives from that
-  one number, which is why the check belongs there and not at each call site.
-  Verified live: the same snap went from a 32 px gap to 0 px.
+* **Both decoration properties are claims, and they mislead in opposite directions.**
+  * ``_NET_FRAME_EXTENTS`` can describe a decoration that **does not exist**. Orca
+    Slicer publishes `(0, 0, 32, 0)` while sitting as a **direct child of the root**,
+    reparented by nobody: it draws its own title bar inside its client area.
+    Believing it placed the window 32 px below the top of every zone - and since the
+    same number verifies the placement, the log said "off by 0px" while the user
+    watched the gap.
+  * ``_GTK_FRAME_EXTENTS`` is a margin GTK paints **inside** the window as its drop
+    shadow. Discord sets `16,16,10,32` with no frame at all, so the client is bigger
+    than what you see; placing the client on the tile left the visible window inset by
+    those margins - it "sits smaller than the zone".
+
+  So `XWin.extents()` checks the parent chain and returns a **signed** number: a WM
+  decoration counts only when a frame window exists to paint it, and a client-side
+  margin counts negative, so placement overshoots the tile by exactly that much.
+  `visible_for()` / `client_for_visible()` are the one pair of inverses doing the
+  arithmetic - placement, drop verification and drag hit-testing all derive from them,
+  which is why the checks belong there and not at each call site. Verified live: Orca
+  went from a 32 px gap to 0 px, Discord from inset 16/10/16/32 to 0 px on all sides.
+* **A property read needs its atom interned first** - this app looks atoms up in one
+  table built at startup, so reading `_GTK_FRAME_EXTENTS` raised `KeyError` until it
+  was added. A stubbed unit test cannot catch that (it serves values by name); the
+  live `tools/test_drag.py placement` scenario, which walks every zone of every real
+  display, does.
+* **Report the claim next to the belief.** Because both properties are unverifiable
+  claims, `doctor` lists any window whose `_NET_FRAME_EXTENTS` / `_GTK_FRAME_EXTENTS`
+  differ from what it places by (`XWin.decoration_claims()`). "This app sits smaller
+  than the tile" is otherwise a bug report with no evidence in it - the snap log says
+  `off by 0px` precisely because the same number caused and checked the placement.
 * Cinnamon's frames are bigger than their client by the decoration **and**
   invisible resize borders: measured `+20 px` wide, `+50 px` tall, with the
   client at offset `(10, 40)` inside the frame while `_NET_FRAME_EXTENTS`
