@@ -181,28 +181,35 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   was holding a mouse button for some other reason. The mover must now be the
   window being claimed, and a configure whose `x,y,w,h` match the last one seen is
   not a move at all (a restack either arrives unchanged or does not arrive).
-* **A window created while the button is held was not grabbed by anyone.** Some
-  applications (Chromium and Electron especially) make a window under the pointer
-  mid-drag and then move it themselves, which looks exactly like a user drag of a
-  window that is topmost at the pointer. Snapping it fights the application for its
-  position. `MapNotify` time versus the last moment the button was seen released
-  settles it.
-* **A tab tear-off moves nothing we can grab.** Traced with
-  `./tools/trace_drag.py` over five Shift-drag tear-offs in Firefox: during every
-  press the only motion came from one *unmanaged* window that starts at 100x100,
-  becomes a 24x24 badge, grows to 170x108 and follows the cursor - the tab's drag
-  image. No managed window moved, and the new tab window was mapped about **20 ms
-  after** the button was released. That is what the old detector tripped on: "some
-  window was configured" plus "topmost under the pointer" armed a drag on the
-  browser that was merely sitting there, and it snapped at the release.
-* **A press that moved nothing can still have been aimed at a zone.** So the end of
-  such a press arms a tear-off - trigger held, pointer travelled, long enough to be
-  a gesture, released over a zone - and the window that then appears under the
-  release point is placed in that zone, after `TEAROFF_SETTLE_S` for the
-  application to finish placing it. The candidate must have appeared *after* the
-  release; windows with no recorded birth time (mapped before the daemon started)
-  can never qualify, so an untouched window is not blamed when nothing arrives.
-  Firefox's own placement is left alone when Shift was not held.
+* **A window created while the button is held was not grabbed by anyone.** Chromium
+  tears a tab out this way: it maps the new window about 260 ms into the drag and
+  then moves it itself. Claiming that as a user drag means moving a window the
+  application is still dragging, and the two disagree about where it goes. The birth
+  time of frame and client versus the moment the button went down settles it.
+* **The two major browsers tear tabs out differently, and both have to work.**
+  Traced with `./tools/trace_drag.py`:
+  *Firefox* moves no managed window at all during the press - only an *unmanaged*
+  window (100x100, then a 24x24 badge, then 170x108) follows the cursor, the tab's
+  drag image - and maps the new window **after** the release, 537-575 ms later in
+  measurement (the frame maps first, the client later, and the birth kept is the
+  later of the two). *Chromium* maps it **during** the press, at 1230x1066 already,
+  and configures it continuously until release. So "the window must appear after the
+  release" works for one browser and fails the other; comparing against the start of
+  the press works for both, and the catch window has to be comfortably longer than
+  Firefox's half second.
+* **A modifier pressed mid-drag cancels Chromium's tab drag.** Measured: holding
+  Shift after the drag has started stops the window dead. So a tear-off feature that
+  requires the trigger is one that cannot be used in Chromium at all, which is why
+  `snap_torn_off_tabs` defaults to no modifier - safety comes from what must also be
+  true (a window came into existence during this press and is under the point the
+  press ended on), not from a key the user cannot hold.
+* **A press that moved nothing can still have been aimed at a zone.** So an idle
+  release arms a tear-off - pointer travelled, long enough to be a gesture, released
+  over a zone - and the window that then appears under the release point is placed in
+  that zone, after `TEAROFF_SETTLE_S` for the application to finish placing it. The
+  candidate must have appeared during or after the press; windows with no recorded
+  birth time (mapped before the daemon started) can never qualify, so a Shift-dragged
+  text selection that produces no window places nothing.
 * **A tab strip is inside the frame rect either way.** Firefox reports
   `_NET_FRAME_EXTENTS` of `(0, 0, 32, 0)` - a real Muffin titlebar - and the tab
   strip sits just below it, inside the client area. Hit-testing a drag uses the

@@ -113,14 +113,20 @@ window that appears while the button is held is left alone. That is what stops
 tearing a Firefox tab into its own window from dragging whatever happened to be
 under the pointer, or fighting the browser for control of the new tab window.
 
-**A torn-off tab still lands in your zone.** Tearing a tab out moves no window we
-can grab - Firefox creates the tab window when you let go - so no overlay appears
-during that drag. But if you held the trigger and released over a zone, the window
-that appears there is placed in it, spanning included. It never swaps with the
-zone's occupant, since the tab has no space of its own to give back. Turn this off
-with `fancy-zones set snap_torn_off_tabs false`. Without Shift held, or released
-between zones, the browser keeps the window exactly where it put it; dragging its
-titlebar afterwards, or `Super+Alt+<n>`, works either way.
+**A torn-off tab still lands in your zone.** Tearing a tab out makes a new window
+rather than moving one: Chromium creates it about a quarter of the way into the drag
+and moves it itself, Firefox waits until you release. Either way no overlay appears,
+because nothing is being dragged - but if the gesture travelled and you released over
+a zone, the window that appeared there is placed in it, spanning included. **No key
+needs to be held**, and none should: Chromium cancels its own tab drag the moment the
+modifier mask changes mid-flight, so pressing Shift halfway through stops the drag
+dead. It never swaps with the zone's occupant, since the tab has no space of its own
+to give back.
+
+`fancy-zones set snap_torn_off_tabs always|trigger|off` - `trigger` only places the
+window if the drag trigger was held throughout (enough for Firefox), `off` leaves
+torn-off tabs exactly where the browser puts them. Dragging the new window's titlebar
+afterwards, or `Super+Alt+<n>`, works in every mode.
 
 **Several windows can share one zone.** Dropping onto an occupied zone normally
 just stacks the two: both fill the zone and whichever is focused is on top, which
@@ -272,7 +278,7 @@ act on than a binding that quietly depends on Caps Lock.
     "zone_spanning": true, "span_tolerance_px": 26,
     "fill_cell_sized": true, "edge_gap": "full",
     "swap_on_drop": "modifier", "swap_modifier": "ctrl", "zone_cycle": true,
-    "snap_torn_off_tabs": true
+    "snap_torn_off_tabs": "always"
   },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {

@@ -12,10 +12,11 @@ changes, windows appearing - and classifies every window it sees:
   helper    override-redirect or unmanaged: drag images, tooltips, menus, and the
             1x1 utility windows browsers and Electron apps twitch constantly
 
-That distinction is the whole story when an application does its own dragging.
-Tearing a tab out of Firefox moves no managed window at all - the tab image is a
-helper that follows the cursor, and the new window is not mapped until the button
-is released - so if the detector still snapped something, this says what moved.
+That distinction is the whole story when an application does its own dragging. A
+Firefox tab tear-off moves no managed window at all - the tab image is a helper that
+follows the cursor, and the new window is not mapped until the button is released.
+Chromium maps it partway through the drag and moves it itself. Either way this says
+what moved, when, and who owned it - the facts the detector's rules are built on.
 
     ./tools/trace_drag.py                 # 30 seconds
     ./tools/trace_drag.py --seconds 60    # longer
@@ -50,6 +51,8 @@ class Registry:
         self.d = d
         self.rootwin = d.screen().root
         self.root = int(self.rootwin.id)
+        #: Property the WM sets on every client it manages - see probe().
+        self.wm_state = d.intern_atom("WM_STATE")
         self.clients: set[int] = set()
         self.frames: dict[int, int] = {}   # frame xid -> client xid
         self._at = 0.0
@@ -92,9 +95,36 @@ class Registry:
         elif x in self.frames:
             kind, client = "frame", self.frames[x]
         else:
-            kind, client = "helper", 0
+            kind, client = self.probe(x)
         self._cache[x] = (kind, client, now)
         return kind, client
+
+    def probe(self, x: int) -> tuple[str, int]:
+        """Identify a window the EWMH client list has not caught up with.
+
+        A torn-off tab is configured within milliseconds of being mapped, long
+        before it appears in ``_NET_CLIENT_LIST_STACKING`` - so a first-sight
+        answer of "helper" would print the one event that matters as noise. The WM
+        sets ``WM_STATE`` on every client it manages, and reparents clients into
+        frames, which answers the question directly: this is a client, or it is the
+        frame around one.
+        """
+        try:
+            w = self.d.create_resource_object("window", x)
+            if w.get_full_property(self.wm_state, self.wm_state) is not None:
+                return "managed", x
+            for child in w.query_tree().children[:4]:
+                c = int(child.id)
+                try:
+                    if child.get_full_property(self.wm_state,
+                                               self.wm_state) is not None:
+                        self.frames[x] = c
+                        return "frame", c
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return "helper", 0
 
 
 class Tracer:
@@ -112,6 +142,15 @@ class Tracer:
         self.noise: set[str] = set()
         self.born: list[str] = []
         self._names: dict[int, str] = {}
+        #: Modifier names at the last poll, to catch a key pressed mid-drag.
+        self.last_mods = "-"
+
+    # -- identification ----------------------------------------------------
+    def mods(self, mask: int) -> str:
+        """Modifier keys held, as a name - "Shift", "Ctrl+Alt", "-" for none."""
+        names = ((X.ShiftMask, "Shift"), (X.ControlMask, "Ctrl"),
+                 (X.Mod1Mask, "Alt"), (X.Mod4Mask, "Super"))
+        return "+".join(n for m, n in names if mask & m) or "-"
 
     # -- identification ----------------------------------------------------
     def name(self, client: int) -> str:
@@ -158,14 +197,25 @@ class Tracer:
                 self.say(kind, f"{x:#x} {geom[0]},{geom[1]} "
                                f"{geom[2]}x{geom[3]} {why}")
                 if why == "MOVED" and self.held_since is not None:
-                    self.noise.add(f"{self.name(x) or x:#x}")
+                    label = self.name(x)
+                    self.noise.add(label if label != "?" else f"{x:#x}")
         elif et in (X.MapNotify, X.CreateNotify):
             x = xid(ev.window)
             kind, client = self.reg.classify(x)
             if et == X.MapNotify and client:
                 during = "   <-- while button1 was held" \
                     if self.held_since is not None else ""
-                self.say("map", f"{kind:8s} {x:#x} new window: "
+                # python-xlib's MapNotify carries no position (X11's xEvent has one,
+                # the event class does not), so ask for it. A frame is a child of
+                # root, which makes this root-relative - where to look for it. A
+                # torn-off tab is mapped mid-drag by Chromium and only on release by
+                # Firefox, and its client usually maps well after its frame.
+                try:
+                    g = self.d.create_resource_object("window", x).get_geometry()
+                    where = f"{g.x:6d},{g.y:6d} {g.width}x{g.height}"
+                except Exception:
+                    where = " " * 18
+                self.say("map", f"{kind:8s} {x:#x} {where} new: "
                                 f"{self.name(client)}{during}")
                 if self.held_since is not None:
                     self.born.append(self.name(client))
@@ -183,10 +233,23 @@ class Tracer:
         button = False
         while time.monotonic() < end:
             while self.d.pending_events():
-                self.handle(self.d.next_event())
+                ev = self.d.next_event()
+                try:
+                    self.handle(ev)
+                except Exception as exc:
+                    # A diagnostic that dies on one odd event loses the whole
+                    # reproduction, which is the one thing it must not do.
+                    self.say("error", f"skipped {ev.type}: {exc}")
             p = self.root.query_pointer()
             px, py, mask = int(p.root_x), int(p.root_y), int(p.mask)
             down = bool(mask & X.Button1Mask)
+            mods = self.mods(mask)
+            if down and button and mods != self.last_mods:
+                # Worth a line of its own: Chromium cancels its own tab drag when a
+                # modifier changes mid-flight, so "I pressed Shift and it stopped"
+                # is visible here as the moment the window stopped moving.
+                self.say("mods", f"{self.last_mods} -> {mods} during the press")
+            self.last_mods = mods
             if down and not button:
                 self.held_since = time.monotonic()
                 self.moved.clear()

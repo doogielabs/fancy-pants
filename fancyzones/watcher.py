@@ -22,12 +22,18 @@ where the pointer happens to be" therefore snaps windows nobody touched - which 
 did, until the mover had to be the window being claimed.
 
 The other half of the gesture is the **tear-off**: grab a browser tab, drag it out,
-let go. No managed window moved while the button was held, so the rules above
-correctly claim nothing - but the user was still pointing at a zone the whole time.
-So a press that held the trigger, lasted long enough to be a drag, moved no managed
-window and ended over a zone *arms* a tear-off; if a window then appears under the
-point where the button was released, that window is placed in the zone pointed at.
-See :class:`TearOff`.
+let go. Neither browser gives us anything to grab, in its own way. Firefox moves no
+managed window at all and maps the tab window about 0.5 s *after* the button is
+released. Chromium creates it about 0.25 s *into* the drag and then moves it itself,
+which the rules above refuse to claim - correctly, because moving a window while the
+application is still dragging it is how one ends up in two places at once. But the
+user was pointing at a zone the whole time.
+
+So a press that lasted long enough to be a drag, travelled, and ended over a zone
+*arms* a tear-off; a window that came into existence **during or after that press**
+and is under the point where the button was released gets placed in the zone pointed
+at. Judging birth against the start of the press rather than its end is what covers
+both browsers with one rule. See :class:`TearOff`.
 """
 
 from __future__ import annotations
@@ -52,9 +58,11 @@ HIT_SLOP = 24
 #: A press shorter than this is a click, not a drag: no tear-off is claimed from it.
 TEAROFF_MIN_HOLD_S = 0.15
 #: How long after a release a window may appear and still be the torn-off one.
-#: Measured on Firefox tearing a tab out: the new window maps ~20 ms after the
-#: button is released, so half a second is generous without lingering.
-TEAROFF_WINDOW_S = 0.6
+#: Measured on this desktop: Firefox maps the tab window 537-575 ms *after* the
+#: button comes up (its frame is mapped first, the client later, and the birth time
+#: kept is the later of the two), Chromium about 260 ms into the drag. The window
+#: has to stay open long enough for the late mapping, but nothing longer is needed.
+TEAROFF_WINDOW_S = 1.2
 #: Let the application finish placing the new window before moving it.
 TEAROFF_SETTLE_S = 0.15
 #: How far the pointer must travel during a press for it to be a drag gesture
@@ -115,13 +123,14 @@ class Drag:
 
 @dataclass
 class TearOff:
-    """A window an application made at the end of a press - a torn-off tab.
+    """A window an application made while tearing a tab out of its own window.
 
-    Reported instead of a drag when the gesture moved nothing we could grab: the
-    button was held with the trigger down over a zone, no managed window moved,
-    and then a window appeared under the point where the button was released. The
-    application has finished placing it by then (Firefox maps the tab window about
-    20 ms after release), so moving it now does not fight anything.
+    Reported instead of a drag when the gesture produced a window rather than moving
+    one: the press travelled, lasted long enough to be a gesture and ended over a
+    zone, and a window that came into existence during or after that press is under
+    the point where the button was released. The application has finished placing it
+    by then - the watcher waits out ``TEAROFF_SETTLE_S`` - so moving it now does not
+    fight anything, which is the whole reason it is done here and not mid-drag.
 
     ``monitor``/``zones``/``indices`` are what the pointer was over at release,
     which is the zone the user meant even though their cursor never held a window
@@ -150,6 +159,9 @@ class _ArmedTearOff:
     """A release that looks like the end of a tear-off, waiting for its window."""
 
     released_at: float
+    #: When the press began. The window must have appeared after this, not after the
+    #: release: Chromium makes it mid-drag and Firefox only when you let go.
+    press_at: float
     point: tuple[int, int]
     monitor: Monitor
     zones: list[Rect]
@@ -171,7 +183,7 @@ class DragWatcher:
         allow_spanning: bool = True,
         span_px: int = 26,
         on_tearoff: Callable[[TearOff], None] | None = None,
-        tearoff: bool = True,
+        tearoff: str = "always",
     ):
         self.xw = xw
         self.monitors_fn = monitors_fn
@@ -180,8 +192,9 @@ class DragWatcher:
         self.on_start = on_start
         self.on_update = on_update
         self.on_end = on_end
-        #: A press that moved nothing and ended over a zone, followed by a new
-        #: window at that point: place it there (see :class:`TearOff`).
+        #: A press that moved nothing we could grab, ending over a zone, followed by
+        #: a new window at that point: place it there (see :class:`TearOff`).
+        #: "off", "always", or "trigger" for only while the trigger was held.
         self.on_tearoff = on_tearoff
         self.tearoff = tearoff
         #: Drop on the line between two neighbours to claim both.
@@ -373,21 +386,25 @@ class DragWatcher:
     def _release_press(self, now: float, px: int, py: int) -> None:
         """The button came up without a drag ever starting. A tear-off?
 
-        What makes this the end of a tab drag rather than a click, a text
-        selection, or someone resting the cursor with Shift down:
+        What makes this the end of a tab drag rather than a click, a text selection,
+        or someone resting the cursor with Shift down:
 
-        * the trigger was held during the press (``_press.trigger``),
         * the pointer travelled - tearing a tab out always moves it,
         * the press lasted long enough to be a gesture,
-        * and it ended over a zone, which is where the user meant to put it.
+        * it ended over a zone, which is where the user meant to put it,
+        * and, unless ``tearoff`` is "always", the trigger was held throughout.
 
-        Nothing managed moved, or a drag would have started. The window is not
-        there yet: applications map it after the release, so arm and let
-        :meth:`_check_tearoff` catch it.
+        "always" is the default because Chromium cancels its own tab drag the moment
+        the modifier mask changes mid-flight: requiring a key that makes the gesture
+        impossible is not a rule worth having. What is left is specific anyway -
+        :meth:`_check_tearoff` also demands that a window came into existence during
+        this very press and is sitting under the point it ended on.
         """
         self._armed = None
         press = self._press
-        if press is None or not self.tearoff or not press.trigger:
+        if press is None or self.tearoff == "off":
+            return
+        if self.tearoff == "trigger" and not press.trigger:
             return
         if now - press.at < TEAROFF_MIN_HOLD_S:
             return
@@ -401,17 +418,20 @@ class DragWatcher:
         indices = target_at(zones, px, py, self.allow_spanning, self.span_px)
         if not indices:
             return                      # released outside every zone
-        self._armed = _ArmedTearOff(released_at=now, point=(px, py), monitor=mon,
-                                    zones=zones, indices=indices)
+        self._armed = _ArmedTearOff(released_at=now, press_at=press.at,
+                                    point=(px, py), monitor=mon, zones=zones,
+                                    indices=indices)
 
     def _check_tearoff(self, now: float) -> None:
         """Has the window an armed release was waiting for appeared under the cursor?
 
         Checked from an idle tick, once the application has had ``TEAROFF_SETTLE_S``
         to place it. The candidate must be the managed window at the release point
-        *and* have appeared after the button went up - a window that was already
-        there says nothing happened, and windows mapped before this daemon started
-        have no birth time at all, so they can never be mistaken for torn-off tabs.
+        *and* have come into existence during or after this press: a window that was
+        already there says nothing happened, and windows mapped before this daemon
+        started have no birth time at all, so they can never be mistaken for
+        torn-off tabs. Comparing against the start of the press is what admits both
+        Chromium's window (made mid-drag) and Firefox's (made after the release).
         """
         arm = self._armed
         if arm is None:
@@ -425,13 +445,14 @@ class DragWatcher:
         if hit is None or hit.xid == self.drag_xid_ignore:
             return
         born = max(self._born.get(hit.frame, 0.0), self._born.get(hit.xid, 0.0))
-        if born <= arm.released_at:
-            return                      # still waiting for the new window to land
+        if born <= arm.press_at:
+            return        # this window predates the gesture; keep waiting for a new one
         self._armed = None
         log.info(
-            "torn-off window %s appeared at (%d,%d) %.0f ms after release",
+            "torn-off window %s at (%d,%d), made %.0f ms after the press began, "
+            "%.0f ms after its release",
             (hit.title or hit.key)[:40], arm.point[0], arm.point[1],
-            (born - arm.released_at) * 1000,
+            (born - arm.press_at) * 1000, (born - arm.released_at) * 1000,
         )
         if self.on_tearoff:
             self.on_tearoff(TearOff(xid=hit.xid, info=hit, monitor=arm.monitor,

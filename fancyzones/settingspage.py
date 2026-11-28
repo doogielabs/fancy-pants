@@ -340,13 +340,16 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._combo(grid, 7, "Frame of desktop around the grid", "edge_gap",
                     [("full", "As thick as the gap between two zones"),
                      ("half", "Half that - like FancyZones")])
-        self._check(grid, 8, "A browser tab torn out lands in the zone it was "
+        self._combo(grid, 8, "A browser tab torn out lands in the zone it was "
                             "dropped on", "snap_torn_off_tabs",
-                    "Tearing a tab out creates its window when you let go, so no "
-                    "window is dragged and no overlay appears. If you were holding "
-                    "the trigger and released over a zone, the new window goes "
-                    "there. Turn this off to leave torn-off tabs exactly where the "
-                    "browser puts them.")
+                    [("always", "Always - no key held"),
+                     ("trigger", "Only while the drag trigger is held"),
+                     ("off", "Never - leave it where the browser put it")],
+                    "Tearing a tab out creates its window mid-drag (Chromium) or as "
+                    "you release (Firefox), so no window is dragged and no overlay "
+                    "appears. If the gesture ended over a zone, the new window goes "
+                    "there. Chromium cancels its own drag when you press a key "
+                    "halfway through, so holding the trigger is not an option there.")
 
     def _build_keys(self, parent: Gtk.Box) -> None:
         grid = self._frame(
@@ -404,12 +407,12 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._syncing = True
         s = self.cfg.settings
         for key in ("show_overlay_on_drag", "show_zone_numbers", "dim_others",
-                    "zone_spanning", "fill_cell_sized", "zone_cycle",
-                    "snap_torn_off_tabs"):
+                    "zone_spanning", "fill_cell_sized", "zone_cycle"):
             getattr(self, f"w_{key}").set_active(bool(getattr(s, key)))
         self._set_combo("trigger", s.trigger)
         self._set_combo("swap_modifier", s.swap_modifier)
         self._set_combo("edge_gap", s.edge_gap)
+        self._set_combo("snap_torn_off_tabs", s.snap_torn_off_tabs)
         self.w_span_tolerance_px.set_value(int(s.span_tolerance_px))
         for value, radio in self.radios.items():
             if s.swap_on_drop == value:

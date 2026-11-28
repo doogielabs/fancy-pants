@@ -17,10 +17,11 @@ why". Two cases matter most:
 
   * the Firefox case that started this: a window created while the button is held
     must never be claimed, and must still be zoned later;
-  * the tear-off, where nothing managed moves at all so nothing is claimed - and
-    the window that appears after the release is placed in the zone the gesture
-    ended over, provided it was a gesture (trigger held, pointer travelled, long
-    enough) and it ended over a zone.
+  * the tear-off, where the gesture produces a window instead of moving one. Firefox
+    makes it after the release and moves nothing while the button is held; Chromium
+    makes it partway through the drag and moves it itself. Both must land in the zone
+    the gesture ended over, and neither may be claimed as a drag - which is why birth
+    is judged against the start of the press, not its end.
 
 The timed rules are waited out for real rather than with a fake clock: a settle
 delay that only exists against ``time.monotonic()`` is worth testing that way.
@@ -302,7 +303,9 @@ def main() -> int:
             and rig.torn[0].indices == (0,),
             f"{[(t.info.title, t.indices) for t in rig.torn]}")
 
-    # ... without the trigger held, the browser keeps its own placement.
+    # ... without the trigger held it still works in "always" mode - Chromium
+    #     cancels its own tab drag when a key is pressed mid-flight, so a gesture
+    #     that needed the trigger could never be completed there.
     rig = Rig()
     rig.appear(a)
     rig.idle()
@@ -310,8 +313,19 @@ def main() -> int:
                  window(0xC1, 0xD1, Rect(420, 820, 600, 300), "tab, no trigger"),
                  shift=False)
     rig.ticks_while_idle(0.25)
-    r.check("no trigger held: the new window is left to the browser",
-            not rig.torn, f"{len(rig.torn)} reported")
+    r.check("always mode needs no modifier", len(rig.torn) == 1,
+            f"{len(rig.torn)} reported")
+
+    # ... and the conservative mode does require it.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.w.tearoff = "trigger"
+    rig.tear_off((300, 200), (500, 900),
+                 window(0xC7, 0xD7, Rect(420, 820, 600, 300), "tab, no trigger"),
+                 shift=False)
+    rig.ticks_while_idle(0.25)
+    r.check("trigger mode leaves it alone without the trigger", not rig.torn)
 
     # ... a click is not a gesture, however briefly a window appears after it.
     rig = Rig()
@@ -368,11 +382,34 @@ def main() -> int:
     r.check("a real drag still starts", started)
     r.check("and its release does not also place something else", not rig.torn)
 
+    # --- Chromium's timing: the window is made *during* the drag ---------------
+    # Measured on Chromium 157: the tab window appears about a quarter of the way
+    # into the press and the browser then moves it itself. It must not be claimed as
+    # a drag (that is what fights the application), yet it must still be placed.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    tab = window(0xC8, 0xD8, Rect(900, 300, 1230, 1066), "New Tab - Chromium")
+    rig.hold(950, 350)                      # press on the tab strip
+    rig.born_now(tab)                       # Chromium makes the window mid-drag...
+    rig.move(tab, 500, 700)                 # ...and moves it with the cursor
+    rig.hold(620, 820)
+    claimed = rig.w.drag is not None        # nothing here is ours to grab
+    time.sleep(0.2)                         # the drag goes on for a moment
+    rig.release(600, 800)                   # over zone 1
+    rig.ticks_while_idle(0.3)
+    r.check("a window made mid-drag is not claimed as a drag", not claimed,
+            f"drag={rig.w.drag.info.title if rig.w.drag else None}")
+    r.check("and it lands in the zone that drag ended over",
+            len(rig.torn) == 1 and rig.torn[0].xid == tab.xid
+            and rig.torn[0].indices == (0,),
+            f"{[(t.info.title, t.indices) for t in rig.torn]}")
+
     # ... the setting turns the whole thing off.
     rig = Rig()
     rig.appear(a)
     rig.idle()
-    rig.w.tearoff = False
+    rig.w.tearoff = "off"
     rig.tear_off((300, 200), (500, 900),
                  window(0xC6, 0xD6, Rect(420, 820, 600, 300), "tab, setting off"))
     rig.ticks_while_idle(0.25)

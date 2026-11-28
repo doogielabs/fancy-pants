@@ -139,10 +139,19 @@ class Settings:
     edge_gap: str = "full"
     #: Cycle through the windows stacked in one zone (``Super+Alt+]``).
     zone_cycle: bool = True
-    #: Tear a browser tab out and let go over a zone: the window the browser makes
-    #: when the button comes up lands in that zone. The gesture moves no window we
-    #: can grab, so this is judged from where it ended - see ``watcher.TearOff``.
-    snap_torn_off_tabs: bool = True
+    #: Tearing a tab out of a browser creates a window - Chromium makes it about a
+    #: quarter of the way into the drag and moves it itself, Firefox waits until the
+    #: button is released. What to do with the result:
+    #:   "off"      - leave it exactly where the browser put it.
+    #:   "always"   - place it in the zone the gesture ended over, no modifier held.
+    #:                Not "hold the trigger": Chromium cancels its own drag the
+    #:                moment the modifier mask changes mid-flight, so a gesture that
+    #:                needs Shift is one that never finishes. Safety comes from what
+    #:                has to be true anyway - a window appeared under the cursor
+    #:                during this press and the press ended over a zone.
+    #:   "trigger"  - only when the drag trigger was held throughout: the
+    #:                conservative choice, and enough for Firefox.
+    snap_torn_off_tabs: str = "always"
     #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
     excluded_classes: list[str] = field(
         default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
@@ -231,7 +240,11 @@ class Settings:
             s.swap_on_drop = "modifier"
         if s.swap_modifier not in ("shift", "ctrl", "alt", "super"):
             s.swap_modifier = "ctrl"
-        s.snap_torn_off_tabs = bool(s.snap_torn_off_tabs)
+        # First written as a true/false, before Chromium needed a third choice.
+        if isinstance(s.snap_torn_off_tabs, bool):
+            s.snap_torn_off_tabs = "always" if s.snap_torn_off_tabs else "off"
+        if s.snap_torn_off_tabs not in ("off", "always", "trigger"):
+            s.snap_torn_off_tabs = "always"
         return s
 
     @classmethod
