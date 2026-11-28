@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Watch the drag detector live and say why a gesture did or did not light up zones.
 
 Run it beside the daemon - it paints nothing, moves no window and takes no lock, so
@@ -37,22 +36,19 @@ Press Ctrl-C to stop.
 from __future__ import annotations
 
 import logging
-import os
 import sys
 import time
 from dataclasses import dataclass, field
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from Xlib import X
 
-from Xlib import X                                  # noqa: E402
-
-from fancypants._gi import GLib                     # noqa: E402
-from fancypants.config import Config                # noqa: E402
-from fancypants.display import list_monitors        # noqa: E402
-from fancypants.engine import Engine                # noqa: E402
-from fancypants.overlay import OverlaySet           # noqa: E402
-from fancypants.watcher import MOVE_LAG_S, DragWatcher  # noqa: E402
-from fancypants.xwin import XWin, modifier_mask_for  # noqa: E402
+from ._gi import GLib
+from .config import Config
+from .display import list_monitors
+from .engine import Engine
+from .overlay import OverlaySet
+from .watcher import MOVE_LAG_S, DragWatcher
+from .xwin import XWin, modifier_mask_for
 
 
 @dataclass
@@ -266,11 +262,13 @@ class Tracer:
         return 0
 
 
-def main() -> int:
+def main(seconds: float = 0.0) -> int:
+    """Trace gestures; ``seconds`` limits the run (0 until Ctrl-C)."""
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
-    seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 0.0
     return Tracer().run(seconds)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # `python3 -m fancypants.diagnose 20` still works; the usual way in is
+    # `fancy-pants diagnose-drag --seconds 20`.
+    raise SystemExit(main(float(sys.argv[1]) if len(sys.argv) > 1 else 0.0))

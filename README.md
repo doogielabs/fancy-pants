@@ -428,7 +428,9 @@ of a wider strip below those windows.
 ./tools/check_click_through.py  # does a flash leave the desktop clickable? moves your
                                 # pointer for a few seconds; nothing else is clicked
 python3 -m fancypants doctor    # environment
-python3 -m fancypants probe     # live detector output; press q to quit
+python3 -m fancypants probe              # live detector output; press q to quit
+fancy-pants diagnose-drag       # why a gesture lit up nothing: one line per press,
+                                # read-only - it paints nothing and moves no window
 ./tools/probe_events.py         # what X really sends on move / restack / map
 ./tools/trace_drag.py           # timeline of button, moves and new windows - reads
                                 # the gestures, never acts on them
@@ -499,7 +501,6 @@ tools/
   check_overlay.py     pixel verification of the overlay
   check_identify.py    do the chips paint, and every zone land on its rect
   check_click_through.py  does the flash leave the desktop clickable
-  diagnose_drag.py     why a gesture did or did not light up zones (read-only)
   probe_drag.py        live START / zone / END while you drag
   trace_drag.py        what a gesture really moves - button, moves, new windows
   probe_events.py      raw X structure events for move / restack / map

@@ -8,7 +8,7 @@ the layout, or placement.
 
 It reports what happens: START, each highlighted zone, END. When nothing happens it
 has nothing to say - for a gesture that produced no zones at all, run
-``tools/diagnose_drag.py``, which names the gate that closed instead.
+``fancy-pants diagnose-drag``, which names the gate that closed instead.
 """
 
 import os

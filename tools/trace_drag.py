@@ -23,7 +23,7 @@ what moved, when, and who owned it - the facts the detector's rules are built on
     ./tools/trace_drag.py --all           # every configure, not only real moves
 
 This answers "what did X actually deliver". For "what did the detector make of it",
-which is the question when no zones appeared, use ``tools/diagnose_drag.py``.
+which is the question when no zones appeared, use ``fancy-pants diagnose-drag``.
 """
 
 from __future__ import annotations

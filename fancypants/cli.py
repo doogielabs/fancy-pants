@@ -75,6 +75,14 @@ def _resolve_monitor(cfg: Config, token: str):
 
 
 # ----------------------------------------------------------------------- probe
+def _diagnose_drag(args) -> int:
+    """Trace the detector without starting it. Imported lazily for a reason: the
+    module pulls in GLib, Engine and OverlaySet, and a diagnostic must not be the
+    reason ``fancy-pants --help`` needs a display."""
+    from . import diagnose
+    return diagnose.main(args.seconds)
+
+
 def cmd_probe(args) -> int:
     """Show, live, whether a drag is being detected and which zone is targeted."""
     from ._gi import GLib, Gtk
@@ -664,6 +672,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("probe", help="live drag detection diagnostics")
     sp.set_defaults(func=cmd_probe)
+
+    sp = sub.add_parser(
+        "diagnose-drag",
+        help="explain, per press, why a gesture did or did not light up zones")
+    sp.add_argument("--seconds", type=float, default=0.0,
+                    help="stop after this long (default: until Ctrl-C)")
+    sp.set_defaults(func=_diagnose_drag)
 
     sp = sub.add_parser("doctor", help="check the environment")
     sp.set_defaults(func=cmd_doctor)
