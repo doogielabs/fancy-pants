@@ -11,6 +11,8 @@ Default bindings (all configurable in ``config.json``)::
     Super+Alt+Right  send it to the next display
     Super+Alt+Left   send it to the previous display
     Super+Alt+C      cycle it through the zones of its display
+    Super+Alt+]      raise the next window stacked in the same zone
+    Super+Alt+[      ... or the previous one back
     Super+Alt+U      undo the last snap
     Super+Alt+Z      open the layout editor
 """
@@ -51,6 +53,19 @@ def mods_of(prefix: str) -> int:
     return mods
 
 
+#: Named shortcuts: action -> what it does, for messages. ``zone1``..``zone9``
+#: are generated separately from ``zone_prefix``.
+_BINDINGS = {
+    "next_monitor": "send to next display",
+    "prev_monitor": "send to previous display",
+    "cycle_zone": "cycle zones",
+    "cycle_stack": "raise next window in the zone",
+    "cycle_stack_back": "raise previous window in the zone",
+    "editor": "open editor",
+    "restore": "undo snap",
+}
+
+
 class Hotkeys:
     """Owns the key grabs and turns KeyPress events into action names."""
 
@@ -65,6 +80,24 @@ class Hotkeys:
         self.failed: list[str] = []
 
     # ------------------------------------------------------------------ setup
+    def planned(self) -> list[tuple[str, str]]:
+        """``(action, spec)`` for every shortcut that should be grabbed now.
+
+        Split out of ``install`` so a setting's effect can be asserted without
+        touching the server - grabbing a key the running daemon already holds
+        reports refusal, which says nothing about what was intended.
+        """
+        hk = self.cfg.settings.hotkeys
+        out: list[tuple[str, str]] = []
+        for action in _BINDINGS:
+            if (action.startswith("cycle_stack")
+                    and not self.cfg.settings.zone_cycle):
+                continue      # feature off: leave the keys for other programs
+            spec = hk.get(action)
+            if spec:
+                out.append((action, spec))
+        return out
+
     def install(self) -> None:
         """Grab every configured shortcut, recording any that were unavailable."""
         self.uninstall()
@@ -77,20 +110,10 @@ class Hotkeys:
             if ks:
                 self._grab(ks, base, f"zone{i}", label=f"{prefix}{i}")
 
-        labels = {
-            "next_monitor": "send to next display",
-            "prev_monitor": "send to previous display",
-            "cycle_zone": "cycle zones",
-            "editor": "open editor",
-            "restore": "undo snap",
-        }
-        for action in labels:
-            spec = hk.get(action)
-            if not spec:
-                continue
+        for action, spec in self.planned():
             parsed = XWin.parse_binding(spec)
             if not parsed:
-                self.failed.append(f"{spec} ({labels[action]}): unparseable")
+                self.failed.append(f"{spec} ({_BINDINGS[action]}): unparseable")
                 continue
             ks, mods = parsed
             self._grab(ks, mods, action, label=spec)

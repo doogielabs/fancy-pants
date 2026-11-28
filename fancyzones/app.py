@@ -210,6 +210,10 @@ class App:
             eng.move_active_monitor(-1)
         elif action == "cycle_zone":
             eng.cycle_active_zone(1)
+        elif action == "cycle_stack":
+            eng.cycle_stack(1)
+        elif action == "cycle_stack_back":
+            eng.cycle_stack(-1)
         elif action == "restore":
             eng.restore()
         elif action == "editor":

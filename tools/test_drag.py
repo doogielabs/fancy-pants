@@ -15,9 +15,11 @@ Scenarios:
     keyboard   Super+Alt+N style snap of the focused window
     drag       simulated pointer drag with overlay
     swap       dropping onto an occupied zone swaps both windows
+    stack      dropping onto an occupied zone stacks instead of swapping
+    cycle      raising the windows stacked in one zone (Super+Alt+[ ])
     span       dragging onto the line between zones fills both
 
-`placement`, `math` and the geometry tests never touch the pointer. `keyboard`
+`placement`, `math`, `stack` and `cycle` never touch the pointer. `keyboard`
 moves the focused window; `drag`, `swap` and `span` drive a real drag with XTEST
 and take over the mouse for a couple of seconds.
 """
@@ -39,8 +41,9 @@ from fancyzones._gi import GLib, Gtk  # noqa: E402
 from fancyzones.config import Config  # noqa: E402
 from fancyzones.defaults import seed  # noqa: E402
 from fancyzones.display import list_monitors  # noqa: E402
-from fancyzones.engine import Engine  # noqa: E402
+from fancyzones.engine import Engine, Placement  # noqa: E402
 from fancyzones.geometry import Rect, ZoneFrac, bounding_box, span_pair  # noqa: E402
+from fancyzones.hotkeys import Hotkeys  # noqa: E402
 from fancyzones.overlay import OverlaySet  # noqa: E402
 from fancyzones.xwin import XWin  # noqa: E402
 
@@ -76,6 +79,10 @@ class Results:
             print("failed: " + ", ".join(self.failed))
             return 1
         return 0
+
+    def skip(self, name: str, why: str) -> None:
+        """Not run, and not a failure - the desktop did not allow it."""
+        print(f"  SKIP  {name}  ({why})")
 
 
 # --------------------------------------------------------------------- fixtures
@@ -278,7 +285,13 @@ def test_keyboard(h: Harness, r: Results) -> None:
     h.settle(0.2)
 
     h.xw.activate(xid)
-    h.settle(0.3)
+    h.settle(0.35)
+    if not r.check("the test window really has focus", h.xw.active() == xid,
+                   f"active={h.xw.active() and hex(h.xw.active())}"):
+        # The action snaps *whatever is focused*: continuing without our own
+        # window focused would move one of the user's windows.
+        h.destroy_windows()
+        return
     ok = h.engine.snap_active_to_zone(2)          # zone 3
     h.settle(0.35)
     got = h.rect_of(xid)
@@ -507,9 +520,142 @@ def test_stack(h: Harness, r: Results) -> None:
     r.check("some other modifier does not trigger a swap",
             not h.engine.swap_wanted(types.SimpleNamespace(mods=X.Mod1Mask)))
 
+    # X recycles window ids, so a record left behind by a closed window can be
+    # picked up by an unrelated one. Inherited, it would make that window's first
+    # snap "undo" to a dead window's geometry, or make it look like the occupant
+    # of a zone it has never seen.
+    d = h.make_window(Rect(mon.work.x + 140, mon.work.y + 140, 700, 460),
+                      "fz-stale-memory")
+    ghost = Rect(0, 0, 333, 222)
+    h.engine.placements[d] = Placement(
+        xid=d, monitor_key=mon.key, zones=(2,), rect=zones[2],
+        restore_rect=ghost, frame=0xDEADBEEF,
+    )
+    r.check("a stale record does not make a window look like a zone occupant",
+            h.engine.window_in_zones(mon, (2,), exclude=a) is None)
+    h.engine.snap(d, mon, 2)
+    place = h.engine.placements[d]
+    r.check("a new snap does not inherit a dead window's undo geometry",
+            place.restore_rect != ghost
+            and abs(place.restore_rect.w - 700) <= TOL
+            and place.frame == h.xw.frame_of(d),
+            f"restore={place.restore_rect and place.restore_rect.as_tuple()} "
+            f"frame={place.frame:#x}")
+    h.engine.restore(d)
+    h.settle(0.3)
+    undone = h.rect_of(d)
+    r.check("undo returns the window to its own geometry",
+            undone is not None and abs(undone.w - 700) <= TOL,
+            f"got={undone and undone.as_tuple()}")
+
     h.cfg.settings.swap_on_drop = saved
     h.cfg.settings.swap_modifier = saved_mod
     h.destroy_windows()
+
+
+def test_cycle(h: Harness, r: Results) -> None:
+    """A stacked group is one window deep - only a key reaches what is beneath."""
+    print("cycle: raising the windows stacked in one zone")
+    # Two zones nobody is using: cycling raises whatever shares a zone, so doing
+    # this in a zone holding one of the user's windows would raise that instead.
+    free = [(m, i) for m in h.monitors for i in range(len(h.engine.zones_px(m)))
+            if not h.engine.zone_mates(m, (i,))]
+    if len(free) < 2:
+        r.skip("cycle", "fewer than two empty zones on this desktop - testing "
+                        "here would raise the user's own windows")
+        return
+    mon, zi = free[0]
+    other_mon, other_zi = free[1]
+    saved_cycle = h.cfg.settings.zone_cycle
+    saved_swap = h.cfg.settings.swap_on_drop
+    h.cfg.settings.zone_cycle = True
+    h.cfg.settings.swap_on_drop = "overlap"      # stack them, don't exchange
+
+    ids = [h.make_window(Rect(mon.work.x + 200, mon.work.y + 200, 900, 600),
+                         f"fz-cycle-{n}") for n in "abc"]
+    for xid in ids:
+        h.engine.snap(xid, mon, zi)
+    h.settle(0.4)
+
+    mates = {m.xid for m in h.engine.zone_mates(mon, (zi,))}
+    r.check("all three windows are seen as filling the same zone",
+            set(ids) <= mates, f"zone_mates found {len(mates)}, want {len(ids)}")
+
+    mine = set(ids)
+
+    def top() -> int | None:
+        """Topmost of our windows, in the WM's own stacking order."""
+        stacked = [x for x in h.xw.client_list() if x in mine]
+        return stacked[-1] if stacked else None
+
+    def cycle(direction: int) -> int | None:
+        h.engine.cycle_stack(direction)
+        h.settle(0.3)
+        return h.xw.active()
+
+    # Start from a known top so the expected order is not left to chance. This
+    # also proves activation really took: without it the test would drive whatever
+    # window the user happened to have focused.
+    h.xw.activate(ids[0])
+    h.settle(0.35)
+    r.check("activating focuses our window and puts it on top",
+            h.xw.active() == ids[0] and top() == ids[0],
+            f"active={_hex(h.xw.active())} top={_hex(top())}")
+
+    first = cycle(1)
+    r.check("cycling raises another window of the group",
+            first in ids and first != ids[0], f"active={_hex(first)}")
+    r.check("the raised window is now topmost", top() == first,
+            f"top={_hex(top())} want={_hex(first)}")
+
+    seen = [first]
+    for _ in range(2):
+        seen.append(cycle(1))
+    r.check("walking the group visits every window exactly once",
+            set(seen) == mine, f"order={[_hex(x) for x in seen]}")
+
+    back = cycle(-1)
+    r.check("the reverse binding undoes the last raise", back == seen[-2],
+            f"back={_hex(back)} want={_hex(seen[-2])}")
+
+    # A lone window has nothing to cycle: the key must not touch it, let alone
+    # steal focus from wherever the user actually is.
+    h.engine.snap(ids[1], other_mon, other_zi)
+    h.settle(0.3)
+    h.xw.activate(ids[1])
+    h.settle(0.35)
+    before = top()
+    r.check("a zone with a single window refuses to cycle",
+            not h.engine.cycle_stack(1) and h.xw.active() == ids[1],
+            f"active={_hex(h.xw.active())}")
+
+    # Turning the feature off must free the keys, not just ignore them.
+    h.cfg.settings.zone_cycle = False
+    h.engine.cycle_stack(1)
+    h.settle(0.25)
+    r.check("zone_cycle=false leaves focus and stacking alone",
+            h.xw.active() == ids[1] and top() == before,
+            f"active={_hex(h.xw.active())} top={_hex(top())}")
+
+    hk = Hotkeys(h.xw, h.cfg)
+    disabled = [a for a, _ in hk.planned()]        # zone_cycle is off here
+    h.cfg.settings.zone_cycle = True
+    enabled = [a for a, _ in hk.planned()]
+    r.check("the two bindings exist only while zone_cycle is on",
+            {"cycle_stack", "cycle_stack_back"} <= set(enabled)
+            and not {"cycle_stack", "cycle_stack_back"} & set(disabled),
+            f"off={disabled} on={enabled}")
+    r.check("every configured binding parses to a real key",
+            all(XWin.parse_binding(spec) for _, spec in hk.planned()),
+            str(hk.planned()))
+
+    h.cfg.settings.zone_cycle = saved_cycle
+    h.cfg.settings.swap_on_drop = saved_swap
+    h.destroy_windows()
+
+
+def _hex(xid: int | None) -> str:
+    return f"{xid:#x}" if xid else "none"
 
 
 def test_span(h: Harness, r: Results) -> None:
@@ -744,6 +890,7 @@ SCENARIOS = {
     "drag": test_drag,
     "swap": test_swap,
     "stack": test_stack,
+    "cycle": test_cycle,
     "span": test_span,
 }
 

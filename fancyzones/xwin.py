@@ -676,10 +676,19 @@ class XWin:
         self._change_state(xid, 0, "_NET_WM_STATE_FULLSCREEN")
 
     def activate(self, xid: int) -> None:
+        """Raise and focus a window through ``_NET_ACTIVE_WINDOW``.
+
+        The ClientMessage's ``window`` field has to be the **target client**, not
+        root - the same rule as ``_NET_MOVERESIZE_WINDOW``, and with the same
+        failure mode: sent from root, Muffin ignores the request without an X
+        error. It stayed hidden because a freshly mapped window is already the
+        active one, so the only caller so far appeared to work.
+        """
         ev = protocol.event.ClientMessage(
-            window=self.root,
+            window=self.win(xid),
             client_type=self.a["_NET_ACTIVE_WINDOW"],
-            data=(32, (2, X.CurrentTime, int(xid), 0, 0)),
+            #: source indication 1 = user action, timestamp, window, 0, 0
+            data=(32, (1, X.CurrentTime, int(xid), 0, 0)),
         )
         with self._guard():
             self.root.send_event(
@@ -767,6 +776,12 @@ class XWin:
             return None
         key = rest[-1] if len(rest) == 1 else rest
         ks = XK.string_to_keysym(key) or XK.string_to_keysym(key.lower())
+        if not ks:
+            # python-xlib only knows keysym *names*, so a bare symbol such as "]"
+            # comes back 0. For Latin-1 characters the keysym equals the code
+            # point, which makes "[", ",", "-" and friends usable in config.
+            single = ord(key) if len(key) == 1 else 0
+            ks = single if 0x20 < single <= 0xFF else 0
         if not ks:
             return None
         # A shifted symbol (e.g. '+') implies ShiftMask.

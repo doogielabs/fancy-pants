@@ -18,12 +18,14 @@ Working and tested against the live display:
 | Drop on a border to span two zones | tested, pixel-exact |
 | Per-monitor custom layouts | works |
 | Overlay with zone numbers and highlight | tested: geometry exact, click-through |
-| Swap two zoned windows by dropping on each other | tested, pixel-exact |
+| Stack several windows in one zone | works |
+| Swap them by dropping with Ctrl held (opt-in per drop) | tested, pixel-exact |
 | Keyboard snapping `Super+Alt+1..9` | tested end-to-end through the daemon |
 | Send window to next/previous display | works |
 | Cycle a window through its zones | works |
+| Cycle the windows stacked *inside* one zone (`Super+Alt+]`) | tested |
 | Undo a snap (`Super+Alt+U`) | tested |
-| Graphical layout editor | built, needs your eyes |
+| Graphical layout editor | works (in use on three displays) |
 | Hot-plug / resolution change handling | works (layouts keyed by mode) |
 
 ## Install
@@ -117,8 +119,21 @@ Defaults, all changeable in `~/.config/fancy-zones/config.json`:
 | `Super+Alt+1` … `9` | snap the focused window into that zone |
 | `Super+Alt+Right` / `Left` | send it to the next / previous display |
 | `Super+Alt+C` | cycle it through the zones of its display |
+| `Super+Alt+]` / `[` | raise the next / previous window stacked in this zone |
 | `Super+Alt+U` | undo the last snap |
 | `Super+Alt+Z` | open the layout editor |
+
+**Reaching a window underneath another.** When two or three windows share one
+zone, the topmost covers the rest completely and clicking can never get to them.
+`Super+Alt+]` walks that group in the WM's own stacking order - each press brings
+the next one forward - and `[` steps back. It works out the group from geometry
+(which windows are actually filling that zone), so it still works after a daemon
+restart, and it does nothing when the focused window is alone in its zone. Turn it
+off with:
+
+```bash
+python3 -m fancyzones set zone_cycle false     # frees both keys
+```
 
 Set `settings.trigger` to `"ctrl"`, `"alt"`, `"super"` or `"none"` (zones appear
 on every drag, no modifier) to taste.
@@ -164,7 +179,8 @@ python3 -m fancyzones status
   "settings": {
     "trigger": "shift", "gap": 8, "show_overlay_on_drag": true,
     "zone_spanning": true, "span_tolerance_px": 26,
-    "fill_cell_sized": true, "edge_gap": "full", "swap_on_drop": "alt"
+    "fill_cell_sized": true, "edge_gap": "full",
+    "swap_on_drop": "modifier", "swap_modifier": "ctrl", "zone_cycle": true
   },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {
@@ -212,11 +228,11 @@ python3 -m fancyzones probe     # live detector output; press q to quit
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
-`stack`, `span`. `math`, `placement` and `stack` never touch the pointer and only
-move windows they create. `drag`, `swap` and `span` drive a real drag with the
-XTEST extension, so they **take over your mouse** for a couple of seconds;
-`keyboard` moves whatever window is focused. None of them ever move a window they
-did not create.
+`stack`, `cycle`, `span`. `math`, `placement`, `stack` and `cycle` never touch the
+pointer and only move windows they create. `drag`, `swap` and `span` drive a real
+drag with the XTEST extension, so they **take over your mouse** for a couple of
+seconds; `keyboard` moves whatever window is focused. None of them ever move a
+window they did not create.
 
 ## How it works
 

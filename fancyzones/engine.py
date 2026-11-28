@@ -37,6 +37,13 @@ def rect_error(got: Rect, want: Rect) -> tuple[int, int, int, int]:
     return (got.x - want.x, got.y - want.y, got.w - want.w, got.h - want.h)
 
 
+#: How far a window may sit from the zone it was snapped to and still be counted
+#: as belonging to it: generous for an app that re-sizes itself to a character
+#: grid, tight enough that a hand-placed neighbour is not mistaken for an
+#: occupant (which would make a swap or a stack cycle move the wrong window).
+_STACK_TOL = 60
+
+
 @dataclass
 class Placement:
     """What we remember about a window we placed."""
@@ -47,6 +54,10 @@ class Placement:
     zones: tuple[int, ...]
     rect: Rect                      # where we put it
     restore_rect: Rect | None = None  # geometry before the first snap
+    #: The WM frame this client was inside when we placed it. Window ids get
+    #: recycled, a frame does not survive its client, so this is what proves a
+    #: record still describes the window we are looking at. See _placement_of().
+    frame: int = 0
 
     @property
     def zone_index(self) -> int:
@@ -191,6 +202,26 @@ class Engine:
         return max(1, base + max(0, k) * inc)
 
     # ------------------------------------------------------------ placement
+    def _placement_of(self, xid: int,
+                      info: WindowInfo | None = None) -> Placement | None:
+        """The remembered placement for this window, or None when it is stale.
+
+        X recycles window ids. A record left behind by a closed window can be
+        picked up by an unrelated one within milliseconds - long before the
+        maintenance sweep notices - and then its first snap would "undo" back to
+        a dead window's geometry, or a swap would chase a window that is gone.
+        The WM frame belongs to the client and dies with it, so a different
+        frame means a different window wearing the same number.
+        """
+        place = self.placements.get(xid)
+        if place is None:
+            return None
+        info = info or self.xw.info(xid)
+        if info is None or (place.frame and info.frame != place.frame):
+            self.placements.pop(xid, None)
+            return None
+        return place
+
     def snap(
         self,
         xid: int,
@@ -279,14 +310,17 @@ class Engine:
             err[0], err[1], self.xw.last_method(xid) or "?",
         )
         if remember:
-            prev = self.placements.get(xid)
+            prev = self._placement_of(xid, info)
             self.placements[xid] = Placement(
                 xid=xid,
                 monitor_key=monitor.key,
                 zones=indices,
                 rect=target,
-                # Remember what the user saw before the snap, so undo is exact.
+                # Remember what the user saw before the snap, so undo is exact -
+                # carried across repeated snaps, but only while the record
+                # demonstrably belongs to this window (see _placement_of).
                 restore_rect=(prev.restore_rect if prev else info.visible),
+                frame=info.frame,
             )
         return True
 
@@ -300,13 +334,13 @@ class Engine:
         other = self.window_in_zones(monitor, indices, exclude=xid)
         if other is None:
             return
-        mine = self.placements.get(xid)
         info = self.xw.info(xid)
+        mine = self._placement_of(xid, info)
         # Send the occupant to wherever the dragged window came from.
         dest = mine.rect if mine else (info.visible if info else None)
         if dest is None:
             return
-        other_place = self.placements.get(other.xid)
+        other_place = self._placement_of(other.xid, other)
         log.info(
             "swapping: %s leaves %s for the space %s came from %s",
             (other.title or other.key)[:40], _zone_label(indices),
@@ -320,6 +354,7 @@ class Engine:
             zones=mine.zones if mine else (-1,),
             rect=dest,
             restore_rect=other_place.restore_rect if other_place else None,
+            frame=other.frame,
         )
 
     def window_in_zones(
@@ -337,13 +372,15 @@ class Engine:
         """
         zones = self.zones_px(monitor)
         found: list[WindowInfo] = []
-        for xid, place in self.placements.items():
+        for xid, place in list(self.placements.items()):
             if xid == exclude or place.monitor_key != monitor.key:
                 continue
             if not set(indices) & set(place.zones):
                 continue
             info = self.xw.info(xid)
-            if info is None:
+            if info is None or self._placement_of(xid, info) is None:
+                # Gone, or the id has been recycled and this record belongs to a
+                # window that no longer exists.
                 continue
             # Only count it when it still really sits there (not moved by hand).
             vis = info.visible
@@ -351,7 +388,8 @@ class Engine:
                 if not (0 <= index < len(zones)):
                     continue
                 zone = zones[index]
-                if abs(vis.x - zone.x) <= 60 and abs(vis.y - zone.y) <= 60:
+                if (abs(vis.x - zone.x) <= _STACK_TOL
+                        and abs(vis.y - zone.y) <= _STACK_TOL):
                     found.append(info)
                     break
         if len(found) == 1:
@@ -372,10 +410,20 @@ class Engine:
         xid = xid or self.xw.active()
         if xid is None:
             return False
-        place = self.placements.pop(xid, None)
-        if place is None or place.restore_rect is None:
+        place = self.placements.get(xid)
+        if place is None:
             return False
-        self.watcher.note_self_move(self.xw.frame_of(xid) or xid)
+        # The id may have been recycled since the snap. Checked against the frame
+        # rather than through _placement_of(), which needs a viewable window -
+        # undoing a snap on a minimised window is a legitimate thing to ask for.
+        frame = self.xw.frame_of(xid)
+        if place.frame and frame and frame != place.frame:
+            self.placements.pop(xid, None)
+            return False
+        place = self.placements.pop(xid)
+        if place.restore_rect is None:
+            return False
+        self.watcher.note_self_move(frame or xid)
         return self.xw.move_resize(xid, place.restore_rect)
 
     # ---------------------------------------------------------- drag wiring
@@ -466,12 +514,10 @@ class Engine:
         if self.watcher.drag is not None:
             return False
         want_indices = tuple(sorted(set(indices)))
-        place = self.placements.get(xid)
+        info = self.xw.info(xid)
+        place = self._placement_of(xid, info)
         if place is None or place.zones != want_indices:
             return False          # the user has since put it somewhere else
-        info = self.xw.info(xid)
-        if info is None:
-            return False
         want = bounding_box([zones[i] for i in want_indices if 0 <= i < len(zones)])
         if self.xw.in_zone(xid, want):
             return False
@@ -523,7 +569,7 @@ class Engine:
         zones = self.zones_px(mon)
         if not zones:
             return False
-        place = self.placements.get(xid)
+        place = self._placement_of(xid, info)
         cur = place.zone_index if place and place.monitor_key == mon.key else -1
         nxt = (cur + direction) % len(zones)
         ok = self.snap(xid, mon, nxt, zones=zones, info=info)
@@ -531,6 +577,81 @@ class Engine:
             self.overlay.show(mon, zones, nxt, info.title)
             GLib.timeout_add(320, self.overlay.hide_all)
         return ok
+
+    def zone_mates(
+        self, monitor: Monitor, indices: tuple[int, ...]
+    ) -> list[WindowInfo]:
+        """Windows filling any of these zones, bottom-to-top as the WM stacks them.
+
+        Judged from geometry, not from placement memory: a stacked group is by
+        definition several windows on the same rect, and memory is lost when the
+        daemon restarts, which would otherwise leave the hidden windows
+        unreachable until the next drop. The tolerance is loose enough for an app
+        that re-sizes itself to a character grid and tight enough that a
+        hand-placed neighbour is not mistaken for a mate.
+        """
+        zones = self.zones_px(monitor)
+        wanted = [zones[i] for i in indices if 0 <= i < len(zones)]
+        if not wanted:
+            return []
+        out: list[WindowInfo] = []
+        for info in self.xw.managed():
+            vis = info.visible
+            if any(
+                all(abs(getattr(vis, a) - getattr(z, a)) <= _STACK_TOL
+                    for a in "xywh")
+                for z in wanted
+            ):
+                out.append(info)
+        return out
+
+    def cycle_stack(self, direction: int = 1) -> bool:
+        """``Super+Alt+]`` / ``[`` - bring the next window of this zone forward.
+
+        Exists because a stacked group is one window deep from the user's point of
+        view: the topmost covers the rest completely, so clicking can never reach
+        what is underneath. The order is the WM's own stacking order, which makes
+        ``]`` walk the group and ``[`` walk it back.
+        """
+        if not self.cfg.settings.zone_cycle:
+            return False
+        xid = self.xw.active()
+        info = self.xw.info(xid) if xid is not None else None
+        if info is None:
+            return False
+        mon = monitor_at(self.monitors, int(info.rect.cx), int(info.rect.cy))
+        if mon is None:
+            return False
+        zones = self.zones_px(mon)
+        if not zones:
+            return False
+
+        place = self._placement_of(xid, info)
+        if place and place.monitor_key == mon.key:
+            indices = tuple(place.zones)
+        else:
+            # Placed by hand, or memory lost: fall back to where it sits now.
+            only = self.zone_at(mon, int(info.visible.cx), int(info.visible.cy))
+            indices = () if only is None else (only,)
+        mates = self.zone_mates(mon, indices)
+        if len(mates) < 2:
+            log.debug("zone %s has nothing stacked to cycle", _zone_label(indices))
+            return False
+
+        order = [m.xid for m in mates]
+        cur = order.index(xid) if xid in order else len(order) - 1
+        target = order[(cur + direction) % len(order)]
+        self.xw.activate(target)
+        log.info(
+            "cycled %s (%d stacked): raised %s",
+            _zone_label(indices), len(order),
+            (self.xw.title(target) or f"0x{target:x}")[:40],
+        )
+        # Same brief flash as a keyboard snap, so it is clear which group moved.
+        self.overlay.show(mon, zones, indices[0] if indices else None,
+                          self.xw.title(target) or "")
+        GLib.timeout_add(320, self.overlay.hide_all)
+        return True
 
     def move_active_monitor(self, direction: int = 1) -> bool:
         """Send the focused window to the neighbouring display, same proportions."""

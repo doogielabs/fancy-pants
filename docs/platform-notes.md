@@ -95,6 +95,24 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   before release: the overlay draws an amber dashed outline and a `⇄` badge over
   the target whenever releasing right now would exchange windows.
 
+* **`_NET_ACTIVE_WINDOW` follows the same rule as `_NET_MOVERESIZE_WINDOW`**: the
+  ClientMessage's `window` field must be the **target client**, even though the
+  SendEvent destination is root. Sent with `window = root`, Muffin ignores it - no
+  error, no focus change, no restack. That hid for a long time because a freshly
+  mapped window is already the active one, so the only caller appeared to work; it
+  started to matter as soon as something had to raise a window that was *not*
+  already on top. The source indication (1 user / 2 page select) makes no
+  difference to whether the request is honoured.
+* `_NET_CLIENT_LIST_STACKING` (what `XWin.client_list()` reads) is bottom-to-top,
+  and it does update when a window is activated correctly - zone cycling walks
+  that order, so it relies on both halves of the note above.
+* **Window ids are recycled; WM frames are not.** A placement remembered for a
+  closed window can be picked up by an unrelated client within milliseconds, long
+  before the maintenance sweep notices, and then that window's first snap would
+  "undo" to a dead window's geometry or it would be mistaken for a zone occupant.
+  `Placement.frame` records the frame we placed it in, and `_placement_of()`
+  drops the memory when the frame no longer matches.
+
 ## Geometry
 
 * Cinnamon's frames are bigger than their client by the decoration **and**
@@ -160,6 +178,11 @@ object, not an int.
   every keystroke with those modifiers triggers the action.
 * Never grab with **no modifiers**: it hides that key from every application. A
   mis-set prefix such as `"none"` would otherwise eat the number row.
+* `XK.string_to_keysym("]")` returns **0**: python-xlib only resolves keysym
+  *names* (`bracketright`), not characters, unlike `XStringToKeysym`. For Latin-1
+  characters the keysym equals the code point, which is what
+  `XWin.parse_binding()` falls back to - without it, binding `[`, `,` or `-` in
+  `config.json` silently fails to install.
 
 ## Traps that bit the test harness
 

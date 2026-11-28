@@ -117,6 +117,8 @@ class Settings:
     #: ``"half"`` insets by half a gap; ``"full"`` insets by a whole gap, so the
     #: frame around the grid is as thick as the seam between two zones.
     edge_gap: str = "full"
+    #: Cycle through the windows stacked in one zone (``Super+Alt+]``).
+    zone_cycle: bool = True
     #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
     excluded_classes: list[str] = field(
         default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
@@ -140,6 +142,9 @@ class Settings:
             "next_monitor": "<Super><Alt>Right",
             "prev_monitor": "<Super><Alt>Left",
             "cycle_zone": "<Super><Alt>c",
+            #: Raise the next / previous window stacked in the same zone.
+            "cycle_stack": "<Super><Alt>]",
+            "cycle_stack_back": "<Super><Alt>[",
             "editor": "<Super><Alt>z",
             "restore": "<Super><Alt>u",
         }
@@ -161,6 +166,7 @@ class Settings:
             "span_tolerance_px": self.span_tolerance_px,
             "fill_cell_sized": self.fill_cell_sized,
             "edge_gap": self.edge_gap,
+            "zone_cycle": self.zone_cycle,
             "excluded_classes": self.excluded_classes,
             "colors": self.colors,
             "hotkeys": self.hotkeys,

@@ -519,6 +519,18 @@ def _status(args) -> int:
           f"{f', within {s.span_tolerance_px}px of the line' if s.zone_spanning else ''}")
     print(f"hotkeys       {'on' if s.enable_hotkeys else 'off'} "
           f"({s.hotkeys.get('zone_prefix')}1-{s.hotkeys.get('zone_prefix')}9)")
+    prefix = str(s.hotkeys.get("zone_prefix", ""))
+
+    def _key(name: str) -> str:
+        """Binding without the repeated prefix, so '] / [' reads clearly."""
+        spec = str(s.hotkeys.get(name) or "")
+        return spec.replace(prefix, "") or "?"
+
+    if s.zone_cycle:
+        print(f"stack cycle   on  ({_key('cycle_stack')} / {_key('cycle_stack_back')}"
+              " raise the windows stacked in one zone)")
+    else:
+        print("stack cycle   off (a window hidden beneath another stays unreachable)")
     return 0
 
 
