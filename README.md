@@ -88,6 +88,14 @@ that way starts fine and does nothing at all.
 
 `autostart install` / `autostart remove` manage just the login entry.
 
+With autostart on, `fancy-zones stop` gets the daemon out of the way without
+logging out. Starting a second one is refused outright - two daemons would mean
+two overlays, two drag detectors, and a second process that can bind no keys at
+all because the first holds them. The lock is an `flock` on
+`~/.local/state/fancy-zones/daemon.lock`, released by the kernel even if the
+daemon is killed, so a crash can never leave the app unstartable. That directory
+also holds `status.json`, the daemon's report on its own shortcuts.
+
 If you would rather have it as a real package, `pyproject.toml` is there:
 `pip install --user .` provides the same `fancy-zones` command (GTK still comes
 from the distribution - it must, or it would not be the same GTK your desktop is
@@ -294,11 +302,13 @@ python3 -m fancyzones probe     # live detector output; press q to quit
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
-`stack`, `cycle`, `span`. `math`, `placement`, `stack` and `cycle` never touch the
-pointer and only move windows they create. `drag`, `swap` and `span` drive a real
-drag with the XTEST extension, so they **take over your mouse** for a couple of
-seconds; `keyboard` moves whatever window is focused. None of them ever move a
-window they did not create.
+`stack`, `cycle`, `span`, `status`. `math`, `placement`, `stack`, `cycle` and
+`status` never touch the pointer and only move windows they create. `drag`, `swap`
+and `span` drive a real drag with the XTEST extension, so they **take over your
+mouse** for a couple of seconds; `keyboard` moves whatever window is focused. None
+of them ever move a window they did not create - and `status`, which needs a second
+client to own a shortcut, grabs `<Super>F12` on its own connection and gives it
+back.
 
 ## How it works
 

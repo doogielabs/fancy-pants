@@ -11,6 +11,7 @@ One process, one thread. Two timers and one fd watch do all the work:
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import logging
 import os
 import signal
@@ -18,7 +19,7 @@ import subprocess
 import sys
 
 from ._gi import GLib, Gtk
-from .config import Config, config_path, write_status
+from .config import Config, config_path, lock_path, write_status
 from .defaults import seed
 from .display import list_monitors
 from .engine import Engine
@@ -59,6 +60,7 @@ class App:
         self._last_maintenance = 0.0
         self._cfg_mtime: float = self._config_mtime()
         self._source_ids: list[int] = []
+        self._lock_fd = -1
 
     # ------------------------------------------------------------------ helpers
     def _config_mtime(self) -> float:
@@ -66,6 +68,34 @@ class App:
             return config_path().stat().st_mtime
         except OSError:
             return 0.0
+
+    def acquire_lock(self) -> str | None:
+        """Take the single-instance lock; return why we may not run, or None.
+
+        Autostart plus one started by hand is the ordinary way to end up with two
+        daemons, and two is not half as good as one: the second can grab no keys
+        (the first holds them all), paints a second overlay and runs a second drag
+        detector over the same windows, so snapping goes strange instead of failing
+        loudly. An flock is released by the kernel even on SIGKILL, so a crash can
+        never leave the app unstartable.
+        """
+        try:
+            path = lock_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return None                 # cannot tell; better to start than not
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            held = os.read(fd, 32).decode("ascii", "replace").strip()
+            os.close(fd)
+            return (f"another fancy-zones daemon is already running "
+                    f"(pid {held or 'unknown'}); stop it with `fancy-zones stop`")
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+        self._lock_fd = fd              # closed by the kernel when we exit
+        return None
 
     def publish_status(self, running: bool = True) -> None:
         """Report which shortcuts actually took, for the editor's Settings tab.
@@ -80,6 +110,10 @@ class App:
 
     # -------------------------------------------------------------------- run
     def run(self) -> int:
+        blocked = self.acquire_lock()
+        if blocked:
+            log.error("%s", blocked)
+            return 1
         self.xw.select_events(key_events=True)
         if self.cfg.settings.enable_hotkeys:
             self.hotkeys.install()

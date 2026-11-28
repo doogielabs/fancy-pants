@@ -1,6 +1,7 @@
 """Command line interface.
 
     fancy-zones run            start the daemon (what autostart runs)
+    fancy-zones stop           stop the running daemon
     fancy-zones status         what the daemon would see right now
     fancy-zones monitors       list displays, keys and assigned layouts
     fancy-zones layouts        list layouts
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -516,6 +518,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-v", "--verbose", action="store_true")
     sp.set_defaults(func=lambda a: _run(a))
 
+    sp = sub.add_parser("stop", help="stop the running daemon")
+    sp.set_defaults(func=_stop)
+
     sp = sub.add_parser("status", help="show monitors and layouts")
     sp.set_defaults(func=lambda a: _status(a))
 
@@ -600,6 +605,36 @@ def _run(args) -> int:
     from .app import App
 
     return App(verbose=args.verbose).run()
+
+
+def _stop(_args) -> int:
+    """Ask the running daemon to quit.
+
+    Worth having now that autostart exists: without it the only way to get rid of
+    a daemon - before logging out, or instead of double-starting one by hand - is
+    to go looking for its pid.
+    """
+    report = read_status()
+    pid = report.get("pid") if report else None
+    if not pid_alive(pid):
+        print("no fancy-zones daemon is running")
+        return 0
+    pid = int(pid)
+    try:
+        os.kill(pid, signal.SIGTERM)     # the daemon's own clean shutdown
+    except ProcessLookupError:
+        print(f"daemon (pid {pid}) was already gone")
+        return 0
+    except PermissionError:
+        print(f"pid {pid} is not ours to stop", file=sys.stderr)
+        return 1
+    for _ in range(50):                  # up to five seconds, then give up
+        time.sleep(0.1)
+        if not pid_alive(pid):
+            print(f"stopped the daemon (pid {pid})")
+            return 0
+    print(f"daemon (pid {pid}) ignored SIGTERM", file=sys.stderr)
+    return 1
 
 
 def _status(args) -> int:

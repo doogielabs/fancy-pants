@@ -11,7 +11,9 @@ snapping did nothing.
 So the launcher is executed with ``env -i``: no PATH inheritance from this test
 process, no PYTHONPATH, much like a session started by logind.
 
-Nothing outside the temporary HOME is touched.
+Nothing outside the temporary HOME is touched. The last group of checks covers
+the daemon's single-instance lock, since autostart is what makes starting a second
+one a realistic mistake.
 """
 
 from __future__ import annotations
@@ -123,12 +125,50 @@ def main() -> int:
     except SystemExit as exc:
         r.check("a directory without the package is refused", True, str(exc))
 
+    lock_checks(r)
+
     total = r.ok + len(r.bad)
     print(f"\n{r.ok}/{total} passed")
     if r.bad:
         print("failed: " + ", ".join(r.bad))
         return 1
     return 0
+
+
+def lock_checks(r: Report) -> None:
+    """An autostarted daemon makes a second one likely, so refuse it.
+
+    Two daemons paint two overlays and run two drag detectors, and the second can
+    bind nothing because the first holds every grab - which reads as "snapping
+    stopped working", not as two processes. Only ``acquire_lock`` is exercised, on
+    a stub, with the state directory pointed somewhere temporary.
+    """
+    from fancyzones.app import App
+
+    class Stub:                       # acquire_lock only touches _lock_fd
+        _lock_fd = -1
+
+    saved = os.environ.get("XDG_STATE_HOME")
+    os.environ["XDG_STATE_HOME"] = str(Path(tempfile.mkdtemp(prefix="fz-lock-")))
+    try:
+        first, second = Stub(), Stub()
+        r.check("the first daemon takes the lock", App.acquire_lock(first) is None)
+        why = App.acquire_lock(second)
+        r.check("a second one is refused, naming the holder",
+                bool(why) and str(os.getpid()) in why, why or "no refusal")
+        r.check("the lock file is where the state dir says",
+                (Path(os.environ["XDG_STATE_HOME"]) / "fancy-zones"
+                 / "daemon.lock").exists())
+        os.close(first._lock_fd)      # what process exit does for real
+        r.check("and it is free again once the holder is gone",
+                App.acquire_lock(second) is None)
+        if second._lock_fd >= 0:
+            os.close(second._lock_fd)
+    finally:
+        if saved is None:
+            os.environ.pop("XDG_STATE_HOME", None)
+        else:
+            os.environ["XDG_STATE_HOME"] = saved
 
 
 def _grep(text: str, needle: str) -> str:

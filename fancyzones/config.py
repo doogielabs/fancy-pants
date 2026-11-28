@@ -49,6 +49,11 @@ def status_path() -> Path:
     return state_dir() / "status.json"
 
 
+def lock_path() -> Path:
+    """The daemon's single-instance lock (see ``App.acquire_lock``)."""
+    return state_dir() / "daemon.lock"
+
+
 # --------------------------------------------------------------------------
 # Layouts
 # --------------------------------------------------------------------------
