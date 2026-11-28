@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify the identify chips reach the screen, and that their text stays inside.
+"""Verify the identify flash reaches the screen: chip text inside its box, and the
+zone grid where the layout says it is.
 
 Same method as check_overlay.py - screenshots and pixel sampling - with one extra
 capture, because this desktop has an *animated wallpaper*. Comparing "before" and
@@ -9,21 +10,29 @@ So four frames are taken:
 
     A  baseline
     B  baseline            (A vs B measures how fast the background drifts)
-    C  chips up
-    D  chips gone          (B vs D is the drift over roughly the flash's duration)
+    C  flash up
+    D  flash gone          (B vs D is the drift over roughly the flash's duration)
 
 Then, per display:
 
   * inside the chip  - most sampled points differ from both baselines: it painted;
-  * around the chip  - the flash frame must not differ noticeably more than the
-    drift does on its own, which is what a real overflow of our own would;
-  * the ink itself   - rows and columns carrying enough changed points to be text
-    must sit inside the rounded box and be centred on it.
+  * on a zone's edge - the stroke must land on the resolved rectangle, ±1 px for
+    antialiasing. This is the check that a shifted overlay would fail: a window the
+    WM moved by its invisible border paints every zone in the wrong place while the
+    numbers on the chip stay perfectly readable;
+  * inside no display at all - the flash is one window per monitor, so the dead
+    space between three displays arranged in an L must not change. A flash sized to
+    the whole virtual screen instead of to each monitor looks identical on the
+    display you happen to be looking at.
 
-That last check is the one worth having. Pango pre-centres glyphs inside a
-fixed-width layout (measured: a short line reports ``logical.x`` ~294 px into a
-700 px box), so centring on the measured text width slides every line off to the
-right - which is what this caught, on the portrait panel where the chip is narrow.
+The chip's own checks are unchanged from when it was the only thing drawn:
+
+  * the ink itself   - rows and columns carrying enough changed points to be text
+    must sit inside the rounded box and be centred on it;
+  * between border and text - Pango pre-centres glyphs inside a fixed-width layout
+    (measured: a short line reports ``logical.x`` ~294 px into a 700 px box), so
+    centring on the measured text width slides every line off to the right, which is
+    what this caught on the portrait panel where the chip is narrow.
 
 Screenshots come from ``gnome-screenshot``; see check_overlay.py for why the usual
 composited-capture shortcut must never be tried here.
@@ -45,12 +54,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fancyzones._gi import Gtk  # noqa: E402
 from fancyzones.config import Config  # noqa: E402
 from fancyzones.display import list_monitors  # noqa: E402
-from fancyzones.geometry import Rect  # noqa: E402
-from fancyzones.identify import badge_lines, badge_rect, close_all, flash  # noqa: E402
+from fancyzones.geometry import Rect, resolve_zones  # noqa: E402
+from fancyzones.identify import (Chip, badge_lines, badge_rect, close_all,  # noqa: E402
+                                 flash)
 
 DIFF_THRESHOLD = 30      # summed channel change that counts as "changed"
 STEP = 8                 # sampling stride in px
 INK_ROW_FRACTION = 0.15  # share of a row/column that makes it "ink", not noise
+ZONE_EDGE_INSET = 2      # paint_zones() strokes 2 px inside the zone rect
+ZONE_RADIUS = 10.0       # ... as a rounded rect of this radius (inactive zone)
 
 
 def pump(seconds: float) -> None:
@@ -119,6 +131,28 @@ def ink_box(a, b, c, rect: Rect) -> Rect | None:
     return Rect(min(xs), min(ys), max(xs) - min(xs) + STEP, max(ys) - min(ys) + STEP)
 
 
+def edge_points(z: Rect, step: int = 6):
+    """Triples of points across the stroke a previewed zone is drawn with.
+
+    The line is 2 px wide and centred on a path inset ``ZONE_EDGE_INSET`` from the
+    zone, so the ink spans one pixel either side of it. Asking for three samples per
+    nominal point and accepting any of them keeps the check honest about *which*
+    rectangle was painted - a window shifted by Muffin's 40 px invisible border is
+    nowhere near ±1 px - without failing on antialiasing.
+    """
+    x0, y0 = z.x + ZONE_EDGE_INSET, z.y + ZONE_EDGE_INSET
+    x1, y1 = z.right - ZONE_EDGE_INSET, z.bottom - ZONE_EDGE_INSET
+    margin = int(ZONE_RADIUS) + 6      # stay off the rounded corners
+    trip: list[list[tuple[int, int]]] = []
+    for x in range(x0 + margin, x1 - margin, step):
+        trip.append([(x - 1, y0), (x, y0), (x + 1, y0)])
+        trip.append([(x - 1, y1), (x, y1), (x + 1, y1)])
+    for y in range(y0 + margin, y1 - margin, step):
+        trip.append([(x0, y - 1), (x0, y), (x0, y + 1)])
+        trip.append([(x1, y - 1), (x1, y), (x1, y + 1)])
+    return trip
+
+
 def main() -> int:
     if shutil.which("gnome-screenshot") is None:
         print("gnome-screenshot not installed; cannot verify pixels")
@@ -138,13 +172,19 @@ def main() -> int:
     pump(0.25)
     screenshot(pb)
 
-    items = []
+    chips = []
+    grid: dict[str, list[Rect]] = {}
     for m in monitors:
         lay = cfg.layout_for(m.key)
-        items.append((m, badge_lines(m, lay.name if lay else None,
-                                     len(lay.zones) if lay else 0)))
-    flash(items, colors=cfg.settings.colors, seconds=8)
-    pump(0.7)                            # let the chips actually paint
+        zones = resolve_zones(
+            lay.zones, m.work if lay.workarea_only else m.geom,
+            lay.gap, lay.margin, cfg.settings.edge_gap == "full") if lay else []
+        grid[m.key] = zones
+        chips.append(Chip(m, badge_lines(m, lay.name if lay else None, len(zones)),
+                          zones))
+    flash(chips, colors=cfg.settings.colors, seconds=8,
+          show_numbers=cfg.settings.show_zone_numbers)
+    pump(0.7)                            # let the flash actually paint
     screenshot(pc)
     close_all()
     pump(0.3)
@@ -162,29 +202,57 @@ def main() -> int:
         print(f"  {'ok  ' if good else 'FAIL'} {m.name:10s} chip {r.as_tuple()}"
               f"  painted {ratio:.0%} of {n} points")
 
-    # Around the chip: our paint must not appear there, but an animated background
-    # moves on its own, so the bar is set by that drift rather than by zero.
-    worst = None
+    # The grid. Every zone's outline has to sit on the rectangle the layout resolves
+    # to, which is the only way to notice a preview painted at the wrong offset -
+    # and the chip text tells you nothing, because it moves with the window.
     for m in monitors:
-        r = badge_rect(m)
-        for band in (Rect(r.x - 160, r.y, 150, r.h),
-                     Rect(r.right + 10, r.y, 150, r.h),
-                     Rect(r.x, r.y - 160, r.w, 150),
-                     Rect(r.x, r.bottom + 10, r.w, 150)):
-            band = band.intersection(Rect(0, 0, c.size[0], c.size[1]))
-            if band.w <= 0 or band.h <= 0:
-                continue
-            pts = list(sample_points(band, step=16))
-            flash_diff = changed_vs_both(a, b, c, pts)[0]
-            drift = max(changed_ratio(b, d, pts), changed_ratio(a, b, pts))
-            limit = max(0.03, drift * 1.8 + 0.02)
-            if flash_diff > limit:
-                ok = False
-                print(f"  FAIL {m.name:10s} paint outside the chip: "
-                      f"{flash_diff:.0%} changed (drift {drift:.0%}, limit "
-                      f"{limit:.0%}) in {band.as_tuple()}")
-            if worst is None or flash_diff - drift > worst[0]:
-                worst = (flash_diff - drift, m.name)
+        zones = grid[m.key]
+        if not zones:
+            print(f"  --   {m.name:10s} no layout assigned, nothing to preview")
+            continue
+        chip = badge_rect(m).inflate(8)
+        worst_rate, worst_zone = 1.0, None
+        for i, z in enumerate(zones):
+            hits = counted = 0
+            for triple in edge_points(z):
+                pts = [(x, y) for x, y in triple
+                       if not chip.contains(x, y)
+                       and 0 <= x < c.size[0] and 0 <= y < c.size[1]]
+                if not pts:
+                    continue
+                counted += 1
+                if any(delta(a.getpixel(p), c.getpixel(p)) > DIFF_THRESHOLD
+                       and delta(b.getpixel(p), c.getpixel(p)) > DIFF_THRESHOLD
+                       for p in pts):
+                    hits += 1
+            rate = hits / counted if counted else 0.0
+            if counted >= 8 and rate < worst_rate:
+                worst_rate, worst_zone = rate, (i + 1, z, counted)
+        good = worst_zone is None or worst_rate >= 0.85
+        ok = ok and good
+        detail = (f"every zone's outline on its rect ({len(zones)} zones)"
+                  if worst_zone is None else
+                  f"zone {worst_zone[0]} {worst_zone[1].as_tuple()} painted only "
+                  f"{worst_rate:.0%} of {worst_zone[2]} edge samples")
+        print(f"  {'ok  ' if good else 'FAIL'} {m.name:10s} zones    {detail}")
+
+    # Outside every display nothing may change. Three monitors in an L leave dead
+    # space inside their bounding box, and that is where a flash sized to the whole
+    # virtual screen rather than to each monitor shows up.
+    outer = Rect(0, 0, c.size[0], c.size[1])
+    covered = [m.geom for m in monitors]
+    pts = [(x, y) for x, y in sample_points(outer, step=32)
+           if not any(z.contains(x, y) for z in covered)]
+    if len(pts) < 40:
+        print(f"  --   (no dead space between the displays to test)")
+    else:
+        spill, n = changed_vs_both(a, b, c, pts)
+        drift = max(changed_ratio(b, d, pts), changed_ratio(a, b, pts))
+        limit = max(0.03, drift * 1.8 + 0.02)
+        good = spill <= limit
+        ok = ok and good
+        print(f"  {'ok  ' if good else 'FAIL'} (off-screen) {spill:.0%} of {n} points "
+              f"between displays changed (drift {drift:.0%}, limit {limit:.0%})")
 
     # Between the border and the text lies the chip's own opaque fill. It must still
     # read as fill: the only thing that can put bright pixels there is text running
@@ -201,7 +269,9 @@ def main() -> int:
     # fill pixel look like stray text. The 6% of background that 0.94 alpha lets
     # through moves a fill pixel by at most ~40 summed channels (measured: over a
     # bright wallpaper (30,49,60) against a pure (27,42,51)), while near-white glyphs
-    # land some 600 away, so 90 separates them without ambiguity.
+    # land some 600 away, so 90 separates them without ambiguity. The dim the zone
+    # preview puts down first shifts this by ~1% of the wallpaper again - well inside
+    # the same margin.
     fill_rgb = tuple(int(round(v * 255)) for v in
                      _rgb(cfg.settings.colors.get("fill", "#1b2a33")))
 
@@ -253,9 +323,8 @@ def main() -> int:
                   f"chip {r.as_tuple()} interior {box.as_tuple()} "
                   f"(centred={centred} substantial={substantial})")
 
-    print(f"\nworst difference beyond background drift around a chip: "
-          f"{worst[0]:+.0%} on {worst[1]}" if worst else "")
-    print("chips land on every display and stay inside them" if ok else "FAILED")
+    print("flash names every display and previews every zone of it"
+          if ok else "FAILED")
     return 0 if ok else 1
 
 

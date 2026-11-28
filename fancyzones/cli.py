@@ -141,16 +141,18 @@ def cmd_probe(args) -> int:
 
 # ------------------------------------------------------------------------ doctor
 def cmd_identify(args) -> int:
-    """Flash a chip on each display naming it, its geometry and its layout.
+    """Flash a chip on each display naming it, and preview the zones it uses.
 
     The editor has the same two buttons; this is for answering "which one is DP-0?"
-    straight from a terminal. Chips are ordinary GTK windows, so the default loop
-    has to keep turning until they time out - otherwise this process exits and takes
-    them with it before anything reaches the screen.
+    straight from a terminal, and "what layout does that one have?" in the same
+    glance. Chips are ordinary GTK windows, so the default loop has to keep turning
+    until they time out - otherwise this process exits and takes them with it before
+    anything reaches the screen.
     """
     from ._gi import Gtk
     from .display import list_monitors
-    from .identify import badge_lines, flash
+    from .geometry import resolve_zones
+    from .identify import Chip, badge_lines, flash
 
     cfg = Config.load()
     monitors = list_monitors()
@@ -166,9 +168,14 @@ def cmd_identify(args) -> int:
     items = []
     for m in monitors:
         lay = cfg.layout_for(m.key)
-        items.append((m, badge_lines(m, lay.name if lay else None,
-                                     len(lay.zones) if lay else 0)))
-    flash(items, colors=cfg.settings.colors, seconds=args.seconds)
+        # Resolved the way a drop resolves them, so the preview is the layout.
+        zones = resolve_zones(
+            lay.zones, m.work if lay.workarea_only else m.geom,
+            lay.gap, lay.margin, cfg.settings.edge_gap == "full") if lay else []
+        items.append(Chip(m, badge_lines(m, lay.name if lay else None, len(zones)),
+                          zones))
+    flash(items, colors=cfg.settings.colors, seconds=args.seconds,
+          show_numbers=cfg.settings.show_zone_numbers)
     # The chips are this process's own windows: when it exits they are gone, so the
     # loop has to outlast the timeout rather than race it.
     deadline = time.monotonic() + max(0.5, args.seconds) + 0.5
@@ -653,7 +660,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser(
         "identify",
-        help="name each display on the screen itself, with its layout")
+        help="name each display on the screen itself and preview its zones")
     sp.add_argument("monitor", nargs="?",
                     help="flash only this display, e.g. 'identify DP-0'")
     sp.add_argument("--seconds", type=float, default=3.0,

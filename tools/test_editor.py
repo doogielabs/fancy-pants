@@ -259,6 +259,36 @@ def identify_tests(win, r: Report) -> None:
     names = sorted(b.monitor.name for b in identify._open)
     r.check("Identify all puts one chip on every display",
             names == sorted(m.name for m in win.monitors), f"{names}")
+
+    # The preview. A display whose zones are drawn somewhere else than the rect the
+    # layout resolves to is worse than no preview at all, so this asks for the real
+    # thing: rects, on the right display, for every display.
+    spilled = [(b.monitor.name, z.as_tuple()) for b in identify._open for z in b.zones
+               if not b.monitor.geom.contains(z.x, z.y)
+               or not b.monitor.geom.contains(z.right - 1, z.bottom - 1)]
+    r.check("every chip previews zones, and none of them leave their display",
+            all(b.zones for b in identify._open) and not spilled,
+            str(spilled[:2]) or f"{[len(b.zones) for b in identify._open]}")
+
+    # What the preview is built from decides whether it is worth looking at: the
+    # canvas, so a grid that exists only on screen - never saved - is what shows.
+    page = win._display_page if win.on_settings else win._page
+    mon = win.monitors[page]
+    canvas = win.canvases[mon.key]
+    canvas.apply_grid(2, 1)
+    canvas.gap_px = 0
+    canvas.margin_px = 0
+    win._identify_here()
+    pump()
+    badge = identify._open[0]
+    work, half = mon.work, round(mon.work.w / 2)
+    r.check("a grid drawn but never saved is previewed anyway, at the right size",
+            badge.zones == [Rect(work.x, work.y, half, work.h),
+                            Rect(work.x + half, work.y, work.w - half, work.h)],
+            str([z.as_tuple() for z in badge.zones]))
+    r.check("and the chip counts exactly what it draws",
+            f"{len(badge.zones)} zones" in badge.lines[-1], badge.lines[-1])
+
     win._identify_here()
     pump()
     r.check("a second press replaces what was showing instead of stacking",

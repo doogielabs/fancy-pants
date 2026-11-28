@@ -37,8 +37,8 @@ from ._gi import Gdk, Gtk, Pango, PangoCairo
 from .config import Config, Layout, config_path
 from .defaults import seed, templates
 from .display import Monitor, list_monitors
-from .geometry import Rect, ZoneFrac, grid
-from .identify import badge_lines, close_all as close_badges, flash
+from .geometry import Rect, ZoneFrac, grid, resolve_zones
+from .identify import Chip, badge_lines, close_all as close_badges, flash
 from .settingspage import SettingsPage
 
 MIN_FRACTION = 0.04      # smallest allowed zone
@@ -564,9 +564,13 @@ class EditorWindow(Gtk.Window):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row.pack_start(self.status, True, True, 0)
         # Which display is which, answered on the display itself: the tab says
-        # "DP-4", the panel in front of you does not.
-        self._button("Identify", self._identify_here, row)
-        self._button("Identify all", self._identify_all, row)
+        # "DP-4", the panel in front of you does not. The zone preview rides along,
+        # because "which one is DP-4" is usually followed by "and what is on it".
+        self._button("Identify", self._identify_here, row,
+                     "Name this display on the display itself and preview its "
+                     "zones  (I)")
+        self._button("Identify all", self._identify_all, row,
+                     "Name every display at once, each with its own zones")
         root.pack_start(row, False, False, 0)
         self.connect("key-press-event", self._on_key)
         self.connect("delete-event", lambda *_a: (close_badges(), Gtk.main_quit(),
@@ -581,9 +585,9 @@ class EditorWindow(Gtk.Window):
         return self._page >= len(self.monitors)
 
     # ------------------------------------------------------------------ chrome
-    def _button(self, label: str, fn, box: Gtk.Box) -> None:
+    def _button(self, label: str, fn, box: Gtk.Box, tip: str | None = None) -> None:
         btn = Gtk.Button(label=label)
-        btn.set_tooltip_text(label)
+        btn.set_tooltip_text(tip or label)
         btn.connect("clicked", lambda _w: fn())
         box.pack_start(btn, False, False, 0)
 
@@ -709,23 +713,35 @@ class EditorWindow(Gtk.Window):
         self._identify(list(self.monitors))
 
     def _identify(self, monitors: list[Monitor]) -> None:
-        """Flash a chip on each of ``monitors`` naming it and its profile.
+        """Flash a chip on each of ``monitors``, previewing that display's zones.
 
-        The profile name is what the display is *assigned* in the config; the zone
-        count comes from the canvas, so unsaved edits are reflected - if you are
-        mid-redesign of DP-4's grid, the chip says what you are looking at.
+        The profile name is what the display is *assigned* in the config; the zones
+        come from the canvas, so unsaved edits are what gets shown - if you are
+        mid-redesign of DP-4's grid, the flash shows what you are looking at, not
+        what was last saved. They are resolved by the same function a drop uses, so
+        the preview cannot disagree with the snap.
         """
-        items = []
+        chips = []
         for m in monitors:
             lay = self.cfg.layout_for(m.key)
             canvas = self.canvases.get(m.key)
-            zones = len(canvas.zones) if canvas is not None else (
-                len(lay.zones) if lay else 0)
-            items.append((m, badge_lines(m, lay.name if lay else None, zones)))
-        flash(items, colors=self.cfg.settings.colors)
+            # The canvas is the truth while editing; it holds zones that were never
+            # written out. With no tab for the display, the config is.
+            fracs = canvas.zones if canvas else (lay.zones if lay else [])
+            gap = canvas.gap_px if canvas else (lay.gap if lay else 0)
+            margin = canvas.margin_px if canvas else (lay.margin if lay else 0)
+            work = (canvas.workarea_only if canvas
+                    else (lay.workarea_only if lay else True))
+            zones = resolve_zones(fracs, m.work if work else m.geom, gap, margin,
+                                  self.cfg.settings.edge_gap == "full")
+            chips.append(Chip(m, badge_lines(m, lay.name if lay else None,
+                                             len(zones)), zones))
+        flash(chips, colors=self.cfg.settings.colors,
+              show_numbers=self.cfg.settings.show_zone_numbers)
         self.status.set_text(
             f"identified {', '.join(m.name for m in monitors)}"
-            "  ·  the chip dismisses on click, or after a few seconds")
+            "  ·  the preview shows this layout; the chip dismisses on click, or "
+            "after a few seconds")
 
     def _on_gap(self, *_a) -> None:
         if not self._ready:

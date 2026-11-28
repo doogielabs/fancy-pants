@@ -147,6 +147,36 @@ def grid(cols: int, rows: int) -> list[ZoneFrac]:
     return zones
 
 
+def resolve_zones(zones: list[ZoneFrac], base: Rect, gap: int = 0, margin: int = 0,
+                  edge_full: bool = False) -> list[Rect]:
+    """Fraction zones to root pixels inside ``base`` - the pure half of snapping maths.
+
+    Lives here rather than inside :class:`~fancyzones.engine.Engine` because two
+    other callers need exactly this arithmetic without an engine (which wants an X
+    connection): the editor, to preview zones that are **still unsaved**, and
+    ``identify``, to paint a display's layout on the glass. Any drift between this
+    and what a drop does would mean the preview lying, so the engine delegates here.
+
+    Each zone is inset by half the gap on every side: neighbours end up a whole gap
+    apart while the outer frame keeps half. ``edge_full`` takes the other half off
+    the area as well, so the border around the grid reads as thick as the seam -
+    most visible against the panel, where a thin edge looks like a missed snap.
+    """
+    gap = max(0, int(gap))
+    margin = max(0, int(margin))
+    edge = (gap + 1) // 2 if edge_full else 0
+    inner = base.inflate(-(margin + edge))
+    half = gap / 2.0
+    out: list[Rect] = []
+    for z in zones:
+        r = z.to_rect(inner)
+        if gap:
+            r = Rect(round(r.x + half), round(r.y + half),
+                     max(1, r.w - int(gap)), max(1, r.h - int(gap)))
+        out.append(r.clamp_size())
+    return out
+
+
 def rect_containing(zones: list[Rect], px: int, py: int) -> int | None:
     """Index of the last (topmost) zone containing the point, else ``None``."""
     for i in range(len(zones) - 1, -1, -1):

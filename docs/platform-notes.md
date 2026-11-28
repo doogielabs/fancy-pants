@@ -270,11 +270,26 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
 * Click-through comes from an empty input shape:
   `window.input_shape_combine_region(cairo.Region())`. Verify with the SHAPE
   extension, kind `ShapeInput` (= 2), expecting zero rectangles.
-* The identify chip is the same override-redirect trick with the opposite input
-  setting: it *keeps* its input shape, because clicking a chip should dismiss it.
-  That also makes it the one overlay able to interact with a pointer grab, so it is
-  shown from the editor or the CLI and never from the daemon mid-drag; unlike the
-  drag overlay it has never been exercised against another client's grab.
+* **A region, not just empty or full.** The identify flash paints a whole display -
+  dim, zones, chip - and must still leave that display usable, so its input shape is
+  cut to the chip: `input_shape_combine_region(cairo.Region(cairo.RectangleInt(...)))`
+  in window-local coordinates. Measured with `tools/check_click_through.py`, which
+  puts a click probe under it and synthesises real clicks: a click on a zone reaches
+  the window underneath, that click does not dismiss the flash, and a click on the chip
+  dismisses it without reaching through. Removing the shape call fails three of those
+  four, so the check is not decoration.
+* The flash is shown from the editor or the CLI and never from the daemon mid-drag:
+  it is the one overlay able to interact with a pointer grab, and the drag overlay has
+  never been exercised against another client's grab.
+* **One function draws the grid twice.** `overlay.paint_zones()` and
+  `paint_backdrop()` are shared by the drag overlay and the identify preview, so "the
+  preview looked nothing like the drop" cannot happen by construction; the zone maths
+  is shared too (`geometry.resolve_zones`, which `Engine.zones_px` delegates to). What
+  `tools/check_identify.py` then verifies is that each zone's *stroke* lands on the
+  resolved rectangle, ±1 px for antialiasing - the failure it catches is a window
+  shifted by the invisible border, which chip text cannot reveal because the text moves
+  with the window. Shifting the paint by 40 px drops the worst zone to 46-70% of its
+  edge samples on these three displays.
 * `Gdk.Window.move_resize()` takes 4 arguments here, not 5.
 * GTK3 exposes `monitors-changed` on `GdkScreen`, not `GdkDisplay`.
 * **Pango pre-centres glyphs inside a fixed-width layout.** With `set_width(700)` and
@@ -400,5 +415,18 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   check fail, per display: unconstrained text registered 10-98% stray pixels on the
   landscape panel and none on the portrait ones, so a single-display test would have
   missed it.
+* **`select()` on an X connection fd can report nothing while events sit queued.**
+  python-xlib reads whole buffers into its own queue, so a tool that waits with
+  `select([conn.fileno()])` and then `next_event()` silently drops whatever arrived
+  during an earlier round-trip - this produced "0 press(es) reached the root window"
+  against presses that were demonstrably delivered. Drain with `pending_events()`,
+  which is also the only way to see events without blocking.
+* **Cinnamon's desktop window covers every monitor.** An override-redirect probe used
+  to catch clicks for a click-through test lands *underneath it*, so every click reads
+  "eaten" and the thing under test looks broken when the harness is. Raise the probe
+  (`configure(stack_mode=X.Above)`), and confirm with `query_pointer().child` that the
+  pointer really is over it before believing a result - `tools/check_click_through.py`.
+* XTEST's kwargs are `event_type, detail, time, root, x, y` - there is no `rootX`,
+  and `query_pointer().child` / `event.window` are `Window` objects, not ints.
 * `pkill -f fancyzones` kills the shell running it, because the pattern matches
   the shell's own command line. Use a bracketed pattern or kill by PID.

@@ -1,29 +1,37 @@
 #!/usr/bin/env python3
-"""Naming a display on the glass, so profiles can be matched to monitors.
+"""Naming a display on the glass - and showing the grid it uses.
 
 The editor has one tab per display and the tab is labelled with the connector name,
 which tells you nothing useful about the panel in front of you: with three displays
 and a profile assigned to each, "which one is HDMI-0?" can only be answered by
 trial and error. ``flash()`` paints a chip in the middle of each display naming it,
-giving its size and position, and stating which profile it uses - for a few seconds,
+giving its size and position, and stating which profile it uses - and, because the
+answer people act on is usually "so *this* is the one with the wrong layout", it
+previews that display's zones in the same colours a drag shows. For a few seconds,
 then it is gone.
 
 Built the way the drag overlay is: a GTK ``POPUP``, forced **override-redirect
 before it maps**, so Muffin never touches it. A managed window here gets moved by
-the frame gravity (see docs/platform-notes.md) and the chip lands tens of pixels off
-centre on a display whose geometry was otherwise known exactly. Unlike the drag
-overlay it *does* take input, because clicking the chip should make it go away.
+the frame gravity (see docs/platform-notes.md) and lands tens of pixels off where
+asked, which matters more now that the window covers a whole display: zones drawn
+against a shifted window are zones in the wrong place.
+
+Unlike the drag overlay it *does* take input - clicking the chip should make it go
+away - but only where the chip is, so the rest of the display stays clickable for
+those few seconds. See :meth:`IdentifyBadge._click_only_the_chip`.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 
 import cairo
 
 from ._gi import Gdk, GLib, Gtk, Pango, PangoCairo
 from .display import Monitor
 from .geometry import Rect
+from .overlay import paint_backdrop, paint_zones
 
 
 def _rgb(hex_str: str) -> tuple[float, float, float]:
@@ -64,7 +72,7 @@ def badge_lines(monitor: Monitor, profile: str | None = None,
 
 
 def badge_rect(monitor: Monitor) -> Rect:
-    """Where to paint: centred on the display, sized off it.
+    """Where to paint the chip: centred on the display, sized off it.
 
     A fixed pixel size would be a postage stamp on a 4K panel and cover half of a
     small one, so the chip is a fraction of the display with sane bounds.
@@ -77,16 +85,34 @@ def badge_rect(monitor: Monitor) -> Rect:
     return Rect(g.x + (g.w - w) // 2, g.y + (g.h - h) // 2, w, h)
 
 
+@dataclass
+class Chip:
+    """One display's contribution to a flash.
+
+    ``zones`` are root-pixel rectangles - resolved by the caller, because only the
+    caller knows whether they should come from the saved config or from an editor
+    canvas holding changes that have not been written yet.
+    """
+
+    monitor: Monitor
+    lines: list[str]
+    zones: list[Rect] = field(default_factory=list)
+
+
 class IdentifyBadge(Gtk.Window):
-    """The chip itself, over one display."""
+    """The chip, and the zone preview behind it, over one display."""
 
     def __init__(self, monitor: Monitor, lines: list[str],
-                 colors: dict | None = None, seconds: float = 3.0, xwin=None):
+                 colors: dict | None = None, seconds: float = 3.0, xwin=None,
+                 zones: list[Rect] | None = None, show_numbers: bool = True):
         super().__init__(type=Gtk.WindowType.POPUP)
         self.monitor = monitor
         self.lines = lines or [""]
         self.colors = colors or {}
         self.xwin = xwin
+        #: The layout to preview behind the chip; empty paints just the chip.
+        self.zones = list(zones or [])
+        self.show_numbers = show_numbers
         self.set_decorated(False)
         self.set_resizable(False)
         self.set_accept_focus(False)
@@ -95,8 +121,8 @@ class IdentifyBadge(Gtk.Window):
         if visual is not None:
             self.set_visual(visual)
         self.connect("draw", self._on_draw)
-        # Click to dismiss. Possible at all because this window keeps its input
-        # shape, unlike the click-through drag overlay.
+        # Click to dismiss. Possible at all because this window keeps an input
+        # shape - the chip's own rectangle, unlike the click-through drag overlay.
         self.connect("button-press-event", lambda *_a: (self.destroy(), True)[1])
         self.connect("destroy", lambda *_a: _retire(self))
         if seconds > 0:
@@ -113,14 +139,14 @@ class IdentifyBadge(Gtk.Window):
 
     # ------------------------------------------------------------------ mapping
     def present_now(self) -> None:
-        """Place it exactly, opt out of the WM, then map and raise.
+        """Cover the display exactly, opt out of the WM, then map and raise.
 
         Order matters, and it is the order the drag overlay uses for the same
         reason: override_redirect has to be in place before the map, or Muffin has
         already managed the window by then.
         """
-        r = badge_rect(self.monitor)
-        self.set_size_request(r.w, r.h)
+        g = self.monitor.geom
+        self.set_size_request(g.w, g.h)
         if not self.get_realized():
             self.realize()
         xid = self._xid()
@@ -130,19 +156,41 @@ class IdentifyBadge(Gtk.Window):
                 self.xwin.flush()
             except Exception:
                 pass
-        self.move(r.x, r.y)
+        self.move(g.x, g.y)
         self.show()
         gw = self.get_window()
         if gw is not None:
-            gw.move_resize(r.x, r.y, r.w, r.h)
+            gw.move_resize(g.x, g.y, g.w, g.h)
             gw.raise_()
         if self.xwin is not None and xid is not None:
             try:
-                self.xwin.win(xid).configure(x=r.x, y=r.y, width=r.w, height=r.h,
+                self.xwin.win(xid).configure(x=g.x, y=g.y, width=g.w, height=g.h,
                                              border_width=0)
                 self.xwin.flush()
             except Exception:
                 pass    # GTK's own placement is still approximately right
+        self._click_only_the_chip()
+
+    def _click_only_the_chip(self) -> None:
+        """Make every pixel outside the chip transparent to the pointer.
+
+        The window covers a whole display, and unlike the drag overlay it takes
+        input, because clicking the chip should dismiss the flash. Left alone that
+        would mean three seconds during which nothing on the display can be
+        clicked, so the input shape is cut down to the chip. If building the region
+        fails the window goes fully click-through instead: a chip that cannot be
+        dismissed by clicking it is a nuisance, a desktop that cannot be clicked is
+        worse.
+        """
+        g, b = self.monitor.geom, badge_rect(self.monitor)
+        try:
+            self.input_shape_combine_region(cairo.Region(cairo.RectangleInt(
+                b.x - g.x, b.y - g.y, b.w, b.h)))
+        except Exception:
+            try:
+                self.input_shape_combine_region(cairo.Region())
+            except Exception:
+                pass
 
     def _xid(self) -> int | None:
         gw = self.get_window()
@@ -151,14 +199,30 @@ class IdentifyBadge(Gtk.Window):
     # ------------------------------------------------------------------ painting
     def _on_draw(self, _widget, cr):
         alloc = self.get_allocation()
-        w, h = float(alloc.width), float(alloc.height)
-        # Fully transparent outside the chip; SOURCE so an RGBA window does not
+        # Fully transparent outside what we paint; SOURCE so an RGBA window does not
         # accumulate what was painted on the previous frame.
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
 
+        g = self.monitor.geom
+        if self.zones:
+            # The layout itself, in the overlay's own colours and with its own
+            # numbers: this is the same picture a drag draws, which is the point of
+            # showing it here - what you identify is what you would get.
+            paint_backdrop(cr, self.colors)
+            paint_zones(cr, self.zones, (g.x, g.y), self.colors, self.show_numbers)
+
+        b = badge_rect(self.monitor)
+        cr.save()
+        cr.translate(b.x - g.x, b.y - g.y)
+        self._paint_chip(cr, float(b.w), float(b.h))
+        cr.restore()
+        return False
+
+    def _paint_chip(self, cr, w: float, h: float) -> None:
+        """The chip at the current origin: box, then text laid out inside it."""
         c = self.colors
         fill = _rgb(c.get("fill", "#1b2a33"))
         stroke = _rgb(c.get("stroke", "#7ef0e4"))
@@ -229,11 +293,10 @@ class IdentifyBadge(Gtk.Window):
             cr.move_to((w - inner_w) / 2, y)
             PangoCairo.show_layout(cr, lay)
             y += logical.height + gap
-        return False
 
 
 # --------------------------------------------------------------------- registry
-#: Badges need a Python reference to survive: a POPUP has no parent widget, so
+#: Chips need a Python reference to survive: a POPUP has no parent widget, so
 #: without this the object dies (and its window with it) as soon as flash() returns.
 _open: list[IdentifyBadge] = []
 _xwin = None
@@ -268,21 +331,23 @@ def close_all() -> int:
     return n
 
 
-def flash(items, colors: dict | None = None, seconds: float = 3.0) -> int:
-    """Show a chip on each display in ``items``.
+def flash(chips, colors: dict | None = None, seconds: float = 3.0,
+          show_numbers: bool = True) -> int:
+    """Show a chip - and a zone preview - on each display in ``chips``.
 
-    ``items`` is an iterable of ``(monitor, lines)`` - built by the caller because
-    only the caller knows which profile is assigned, and the editor may be showing
-    unsaved changes that the config file does not hold yet. Any chips still up are
-    replaced, so pressing the button again re-labels rather than stacking.
+    ``chips`` is an iterable of :class:`Chip`. Zones are filled in by the caller
+    because only the caller knows which layout applies: the config file's, or the
+    editor canvas's, which may hold changes that were never saved. Any chips still
+    up are replaced, so pressing the button again re-labels rather than stacking.
     """
     close_all()
     xwin = _connector()
     shown = 0
-    for monitor, lines in items:
+    for chip in chips:
         badge = None
         try:
-            badge = IdentifyBadge(monitor, lines, colors, seconds, xwin)
+            badge = IdentifyBadge(chip.monitor, chip.lines, colors, seconds, xwin,
+                                  zones=chip.zones, show_numbers=show_numbers)
             _open.append(badge)
             badge.present_now()
             shown += 1

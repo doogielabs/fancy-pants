@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from .config import Config, Layout
 from ._gi import GLib
 from .display import Monitor, list_monitors, monitor_at
-from .geometry import Rect, bounding_box
+from .geometry import Rect, bounding_box, resolve_zones
 from .overlay import OverlaySet
 from .watcher import Drag, DragWatcher, TearOff
 from .xwin import WindowInfo, XWin, modifier_mask_for
@@ -116,35 +116,18 @@ class Engine:
         layout: Layout | None = None,
         area: Rect | None = None,
     ) -> list[Rect]:
-        """Resolve zone fractions to root pixels for one display."""
+        """Resolve zone fractions to root pixels for one display.
+
+        The arithmetic is :func:`~fancyzones.geometry.resolve_zones`, shared with
+        the editor's preview and the identify flash so that what is drawn is what a
+        drop does.
+        """
         layout = layout or self.layout_for(monitor)
         if layout is None or not layout.zones:
             return []
         base = area or (monitor.work if layout.workarea_only else monitor.geom)
-        gap = max(0, layout.gap)
-        margin = max(0, layout.margin)
-        # Each zone is inset by half a gap below, which puts a whole gap between
-        # neighbours but only half a gap at the outer edge. "full" shrinks the
-        # area by the other half as well, so the frame of desktop around the grid
-        # reads the same thickness as the seam between two zones - most visible
-        # against the panel, where a thin edge looks like a missed snap.
-        edge = (gap + 1) // 2 if self.cfg.settings.edge_gap == "full" else 0
-        inner = base.inflate(-(margin + edge))
-        rects: list[Rect] = []
-        half = gap / 2.0
-        for z in layout.zones:
-            r = z.to_rect(inner)
-            if gap:
-                # Half the gap on each side keeps neighbours ``gap`` apart and
-                # leaves an even border at the display edge.
-                r = Rect(
-                    round(r.x + half),
-                    round(r.y + half),
-                    max(1, r.w - int(gap)),
-                    max(1, r.h - int(gap)),
-                )
-            rects.append(r.clamp_size())
-        return rects
+        return resolve_zones(layout.zones, base, layout.gap, layout.margin,
+                             self.cfg.settings.edge_gap == "full")
 
     def zone_at(self, monitor: Monitor, x: int, y: int) -> int | None:
         for i, r in enumerate(self.zones_px(monitor)):

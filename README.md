@@ -17,7 +17,8 @@ Working and tested against the live display:
 | Drag a window into a zone (Shift held) | tested, pixel-exact |
 | Drop on a border to span two zones | tested, pixel-exact |
 | Per-monitor custom layouts | works |
-| Overlay with zone numbers and highlight | tested: geometry exact, click-through |
+| Overlay with zone numbers and highlight | tested: geometry exact; empty input shape, measured by the click probe below |
+| Identify a display and preview its zones on the glass | tested: pixels, and real clicks |
 | Stack several windows in one zone | works |
 | Swap them by dropping with Ctrl held (opt-in per drop) | tested, pixel-exact |
 | Keyboard snapping `Super+Alt+1..9` | works - press Alt before Super, see below |
@@ -243,21 +244,28 @@ drag an edge or corner to resize. Edges snap to halves, thirds and each other.
 | arrows / `Shift`+arrows | nudge 1 % / 5 % |
 | `=` / `-` | grow / shrink the selection |
 | `G` | toggle the gap |
-| `I` | name every display, on the display itself |
+| `I` | name every display, on the display itself, with its zones |
 | `Ctrl+Z` | undo |
 | `Enter` | save and quit |
 
 **Which screen is DP-4?** The tab says so; the panel in front of you does not, and
 with three displays and a profile each, guessing wastes a minute. **Identify** (bottom
-right) flashes a chip in the middle of the display you are editing; **Identify all**
-labels every display at once. Each chip gives the connector name, its size and
-position, and the profile assigned to it with its zone count - unsaved edits included,
-so it describes what you are looking at, not what is on disk. Click a chip to dismiss
-it, or wait three seconds. The same thing from a terminal:
+right) flashes on the display you are editing: its connector name, size and position,
+the profile assigned to it - and the zones themselves, drawn in the same colours and
+with the same numbers a drag shows. **Identify all** does every display at once. The
+grid comes from the canvas rather than the config file, so unsaved edits are previewed
+exactly as they would snap; press `I` for the same thing from the keyboard. Click the
+chip to dismiss it, or wait three seconds.
+
+The flash covers the whole display but takes input only where the chip is, so the
+desktop underneath stays clickable while it shows - verified by
+`./tools/check_click_through.py`, which clicks a zone and checks the window below got
+it. The same thing from a terminal:
 
 ```bash
 python3 -m fancyzones identify            # every display
 python3 -m fancyzones identify DP-0       # just one
+python3 -m fancyzones identify --seconds 6
 ```
 
 Nothing is written until you save, and the daemon reloads the file on change, so
@@ -365,7 +373,9 @@ of a wider strip below those windows.
 ./tools/test_editor.py          # editing model, save round-trip, Settings tab
 ./tools/test_install.py         # installs into a throwaway HOME and runs it
 ./tools/check_overlay.py        # does the overlay paint where it should
-./tools/check_identify.py       # do the identify chips paint, and stay in the box
+./tools/check_identify.py       # do the chips paint, and every zone land on its rect
+./tools/check_click_through.py  # does a flash leave the desktop clickable? moves your
+                                # pointer for a few seconds; nothing else is clicked
 python3 -m fancyzones doctor    # environment
 python3 -m fancyzones probe     # live detector output; press q to quit
 ./tools/probe_events.py         # what X really sends on move / restack / map
