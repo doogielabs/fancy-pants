@@ -5,6 +5,11 @@ build/
 dist/
 .venv/
 venv/
+# screenshots as captured off the display; docs/screenshot-*.png are the scaled
+# versions the README actually ships, and 1.9 MB of wallpaper noise belongs in neither
+# the repository nor a clone
+/TilePreview*.png
+/LayoutEditor-SC.png
 # the large source artwork for tools/make_icons.py: 1.8 MB of the project's weight,
 # and the committed icons/ set is what anything actually needs
 icon.png

@@ -235,6 +235,12 @@ def stage_tree(root: Path) -> list[Path]:
     if (ROOT / "README.md").is_file():
         put_text("usr/share/doc/fancy-pants/README.md",
                  (ROOT / "README.md").read_text())
+        # The README embeds screenshots by relative path, so the copy under
+        # /usr/share/doc either brings them or ships a doc whose two images are broken.
+        # 420 KiB is a cheap answer, and `less` on a README is exactly when nobody wants
+        # to be told the pictures live on a website.
+        for shot in sorted((ROOT / "docs").glob("screenshot-*.png")):
+            put(f"usr/share/doc/fancy-pants/docs/{shot.name}", shot)
     return wrote
 
 
@@ -353,6 +359,8 @@ def verify(deb: Path) -> int:
             "usr/share/doc/fancy-pants/changelog.Debian.gz"]
     need += [f"usr/lib/python3/dist-packages/{s}" for s in sources]
     need += [f"usr/share/icons/{p.relative_to(ROOT / 'icons')}" for p in icons_want]
+    need += [f"usr/share/doc/fancy-pants/docs/{p.name}"
+             for p in sorted((ROOT / "docs").glob("screenshot-*.png"))]
     missing = [p for p in need if p not in listed]
     ok("every expected file is in the archive at its exact path", not missing,
          f"{len(need)} files" if not missing else f"missing {missing[:4]}")

@@ -1,19 +1,31 @@
 # Fancy Pants
 
+<p align="center">
+  <img src="icons/hicolor/128x128/apps/fancy-pants.png" width="96" height="96"
+       alt="The Fancy Pants mark: a window wearing a top hat and bow tie, holding a magnifying glass, beside two zone outlines on purple">
+</p>
+
 **FancyZones-style custom window zones for Linux** (X11, tested on Linux Mint
 22.3 Cinnamon/Muffin). Hold a modifier, drag a window, drop it into a zone you
 designed yourself - independently on every monitor, to the pixel.
 
-Named for how it behaves rather than what it does. It was `fancy-zones` until
-0.5.0: two words from Microsoft's PowerToys feature is a bad place to stand in a
-search result. Existing setups move themselves on first run - see
-[Rename](#rename).
+Named for how it behaves rather than what it does.
 
 Built for the arrangement it started on: two 2160x3840 portrait panels flanking
 a 3840x2160 landscape one. It talks standard EWMH and XRandR rather than Muffin
 internals, so it survives desktop updates and works on other X11 window managers
 that implement `_NET_MOVERESIZE_WINDOW`. No extensions, no daemon running as
 root, no dependencies beyond what a Cinnamon desktop already ships.
+
+<p align="center">
+  <img src="docs/screenshot-tile-preview.png" width="100%"
+       alt="Three displays: a portrait panel on either side of a landscape one, windows tiled into numbered zones, and a chip naming the centre display HDMI-0 primary">
+  <br>
+  <sub>The arrangement it was written on: two 2160x3840 portrait panels either side of a
+  3840x2160 landscape one. Every display has its own grid, and the numbers are where a
+  window lands. The chip is <code>fancy-pants identify</code>, which names a display on
+  the screen itself - the only way to tell three displays apart while pointing at one.</sub>
+</p>
 
 ## Status
 
@@ -289,6 +301,16 @@ python3 -m fancypants editor
 One tab per display. Drag on empty space to draw a zone, drag a body to move it,
 drag an edge or corner to resize. Edges snap to halves, thirds and each other.
 
+<p align="center">
+  <img src="docs/screenshot-layout-editor.png" width="100%"
+       alt="The layout editor showing an 11-zone grid on HDMI-0: three columns with narrow ones between them, and the toolbar of grid presets, gap and margin controls above">
+  <br>
+  <sub>11 zones on one display: a 3x2 grid with two narrow columns split out between the
+  others, which is what the sidebar of a file manager or a terminal wants. Gap 8 px,
+  margin 0, work area only - and the preview shows those gaps at their real thickness,
+  because a diagram that lies about the seam is worse than no diagram.</sub>
+</p>
+
 | Key | Action |
 | --- | --- |
 | `Delete` / `Ctrl+D` | delete / duplicate the selection |
@@ -422,7 +444,7 @@ of a wider strip below those windows.
 ./tools/test_geometry.py        # spanning rules - pure maths, no display needed
 ./tools/test_xwin.py            # what a window's decoration really is - no display
 ./tools/test_watcher.py         # which window a drag belongs to - no display
-./tools/test_config.py          # where config lives, and the fancy-zones -> rename move
+./tools/test_config.py          # where config lives, and migrating an old-named setup
 ./tools/test_drag.py placement  # exact fit in every zone of every display
 ./tools/test_drag.py            # everything, including simulated drags
 ./tools/test_editor.py          # editing model, save round-trip, Settings tab
@@ -502,7 +524,7 @@ tools/
   test_geometry.py     spanning rules - pure maths, no display
   test_xwin.py         what a window's decoration really is - no display
   test_watcher.py      which window a drag is attributed to - no display
-  test_config.py       where config lives, and the fancy-zones -> rename move
+  test_config.py       where config lives, and migrating an old-named setup
   test_drag.py         live end-to-end tests (simulated drags)
   test_editor.py       editing model + Settings tab, headless
   test_install.py      installs into a temp HOME and runs the launcher
@@ -515,42 +537,9 @@ tools/
   make_icons.py        regenerate icons/ from the source artwork (needs Pillow)
   make_deb.py          build dist/fancy-pants_<version>_all.deb and verify it
   test_deb_in_docker.sh  install that .deb in a clean ubuntu:24.04 (needs docker)
-docs/platform-notes.md   everything learned about Muffin's quirks
-```
-
-## Rename
-
-It was **fancy-zones** until 0.5.0. Behaviour is unchanged; the name sat two words
-from Microsoft's PowerToys feature, which is bad in a search result and worse when
-you try to recommend it out loud.
-
-The first run moves an existing setup and leaves a pointer where the old directory
-was:
-
-| Was | Now |
-| --- | --- |
-| `~/.config/fancy-zones/config.json` | `~/.config/fancy-pants/config.json` |
-| `~/.local/state/fancy-zones/` (log, status, lock) | `~/.local/state/fancy-pants/` |
-| `~/.local/bin/fancy-zones`, its `.desktop` files and icon | retired by `fancy-pants install` |
-
-The move only happens when the new directory does not exist, so a setup created after
-upgrading is never overwritten. Then run the installer once:
-
-```bash
-python3 -m fancypants install     # or fancy-pants install, if the old shim still works
-```
-
-It deletes the old-name launcher, menu entry and autostart line on purpose. Two
-autostart entries pointing at one checkout means login starts a daemon and then a
-second that immediately refuses on the lock - which looks exactly like the new version
-being broken.
-
-Renaming the checkout directory too is optional; if you do, re-run `install` after it,
-since the launcher has the path written into it:
-
-```bash
-mv ~/programs/fancy-zones ~/programs/fancy-pants && cd ~/programs/fancy-pants
-python3 -m fancypants install
+docs/
+  platform-notes.md    everything learned about Muffin's quirks
+  screenshot-*.png     the README images, scaled from captures kept outside git
 ```
 
 ## See also
