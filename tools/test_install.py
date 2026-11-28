@@ -60,6 +60,25 @@ def main() -> int:
             f"StartupWMClass={installer.APP_ID}" in menu_text,
             "without it the taskbar shows a second, generic entry beside the editor")
 
+    # Rules `desktop-file-validate` enforces on a real install, checked here so they fail
+    # in seconds rather than in a container. Two of the spec's *main* categories means the
+    # menu lists the application twice, which looks like two programs were installed; and
+    # a repeated key is what a careless edit produces when an explanation is written into
+    # the file itself - `#` is not a comment syntax in a .desktop file.
+    lines = menu_text.splitlines()
+    keys = [ln.split("=", 1)[0] for ln in lines if "=" in ln and not ln.startswith("[")]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    r.check("no key is repeated in the menu entry", not dupes, f"repeated: {dupes}")
+    r.check("and nothing is written as a comment, which it does not have",
+            not any(ln.startswith("#") for ln in lines))
+    main_cats = {"AudioVideo", "Audio", "Video", "Development", "Education", "Game",
+                 "Graphics", "Network", "Office", "Settings", "System", "Utility"}
+    cats = [ln.split("=", 1)[1] for ln in lines if ln.startswith("Categories=")]
+    named = [c for c in (cats[0].rstrip(";").split(";") if cats else [])
+             if c in main_cats]
+    r.check("and it names exactly one main category, so the menu lists it once",
+            len(named) == 1, f"Categories={cats[0] if cats else '(absent)'}")
+
     # A rename leaves the old name's files behind, and two autostart entries pointing
     # at one checkout means login starts a daemon and then a second that refuses on
     # the lock - which looks exactly like the new version being broken.

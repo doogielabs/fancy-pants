@@ -54,6 +54,13 @@ exec {python} -m fancypants "$@"
 #: shows a second, generic entry beside the editor: with nothing setting it, GTK
 #: derives the class from the program name, which for `python3 -m fancypants` was
 #: ``__main__.py``. cli._claim_program_name() sets it to APP_ID to agree with this.
+#:
+#: ``Categories`` carries exactly one of the spec's *main* categories on purpose. It had
+#: "Utility;Settings;", both of which are main, and `desktop-file-validate` says so on a
+#: real install: the menu then lists the application twice, once under Accessories and
+#: once under Settings - and an entry is looked at hardest when it is being hunted for,
+#: where appearing twice reads as two programs having been installed. "GTK" is a hint,
+#: not a main category, so it may stay.
 MENU_ENTRY = """[Desktop Entry]
 Type=Application
 Name={app_name}
@@ -62,7 +69,7 @@ Comment=Design and apply custom window zones (X11)
 Exec={launcher} editor
 Icon={app_id}
 Terminal=false
-Categories=Utility;Settings;
+Categories=Utility;GTK;
 Keywords=window;tiling;zones;snap;layout;
 StartupNotify=false
 StartupWMClass={app_id}
