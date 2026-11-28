@@ -15,6 +15,7 @@ on a third of a 4K panel by hand is miserable.
     arrows                nudge 1 %            Shift+arrows         nudge 5 %
     = / -                 grow / shrink        R / C                arrange rows / columns
     G                     toggle gap           Ctrl+Z               undo
+    I                     name every display on the screen itself
     Enter                 save and close       Esc                  quit without saving
 
 Nothing is written until you save, so experimenting is free. The daemon watches
@@ -37,6 +38,7 @@ from .config import Config, Layout, config_path
 from .defaults import seed, templates
 from .display import Monitor, list_monitors
 from .geometry import Rect, ZoneFrac, grid
+from .identify import badge_lines, close_all as close_badges, flash
 from .settingspage import SettingsPage
 
 MIN_FRACTION = 0.04      # smallest allowed zone
@@ -514,7 +516,6 @@ class EditorWindow(Gtk.Window):
         seed(self.cfg, self.monitors)
 
         self.set_default_size(1100, 780)
-        self.connect("delete-event", lambda *_a: (Gtk.main_quit(), True)[1])
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(root)
@@ -552,11 +553,24 @@ class EditorWindow(Gtk.Window):
         # *before* the change lands, so get_current_page() inside that handler -
         # and everywhere downstream of it - still reports the tab being left.
         self._page = 0
+        #: Last display tab that was visible. Settings has no canvas of its own, so
+        #: everything that still needs a target while it is showing uses this - and
+        #: it has to start at 0, because the very first tab may be left without the
+        #: switch-page handler ever having run.
+        self._display_page = 0
         self._dirty = False
 
         self.status = Gtk.Label(xalign=0, margin=8)
-        root.pack_start(self.status, False, False, 0)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.pack_start(self.status, True, True, 0)
+        # Which display is which, answered on the display itself: the tab says
+        # "DP-4", the panel in front of you does not.
+        self._button("Identify", self._identify_here, row)
+        self._button("Identify all", self._identify_all, row)
+        root.pack_start(row, False, False, 0)
         self.connect("key-press-event", self._on_key)
+        self.connect("delete-event", lambda *_a: (close_badges(), Gtk.main_quit(),
+                                                  True)[1])
         self._ready = True
         self._sync_controls()
         self._refresh_status()
@@ -685,6 +699,34 @@ class EditorWindow(Gtk.Window):
         )
 
     # ------------------------------------------------------------------ actions
+    def _identify_here(self) -> None:
+        """Name the display this tab belongs to, on that display."""
+        self._identify([self.monitors[self._display_page if self.on_settings
+                                      else self._page]])
+
+    def _identify_all(self) -> None:
+        """Name every display at once - the quickest way to map profiles to glass."""
+        self._identify(list(self.monitors))
+
+    def _identify(self, monitors: list[Monitor]) -> None:
+        """Flash a chip on each of ``monitors`` naming it and its profile.
+
+        The profile name is what the display is *assigned* in the config; the zone
+        count comes from the canvas, so unsaved edits are reflected - if you are
+        mid-redesign of DP-4's grid, the chip says what you are looking at.
+        """
+        items = []
+        for m in monitors:
+            lay = self.cfg.layout_for(m.key)
+            canvas = self.canvases.get(m.key)
+            zones = len(canvas.zones) if canvas is not None else (
+                len(lay.zones) if lay else 0)
+            items.append((m, badge_lines(m, lay.name if lay else None, zones)))
+        flash(items, colors=self.cfg.settings.colors)
+        self.status.set_text(
+            f"identified {', '.join(m.name for m in monitors)}"
+            "  ·  the chip dismisses on click, or after a few seconds")
+
     def _on_gap(self, *_a) -> None:
         if not self._ready:
             return
@@ -748,6 +790,11 @@ class EditorWindow(Gtk.Window):
             return False
         if name == "Escape":
             Gtk.main_quit()
+            return True
+        if not ctrl and name.lower() == "i":
+            # Which display is which - useful on the Settings tab too, where the
+            # question is exactly "which screen does this profile belong to".
+            self._identify_all()
             return True
         if self.on_settings:
             return False

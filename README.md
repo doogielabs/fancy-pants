@@ -219,8 +219,22 @@ drag an edge or corner to resize. Edges snap to halves, thirds and each other.
 | arrows / `Shift`+arrows | nudge 1 % / 5 % |
 | `=` / `-` | grow / shrink the selection |
 | `G` | toggle the gap |
+| `I` | name every display, on the display itself |
 | `Ctrl+Z` | undo |
 | `Enter` | save and quit |
+
+**Which screen is DP-4?** The tab says so; the panel in front of you does not, and
+with three displays and a profile each, guessing wastes a minute. **Identify** (bottom
+right) flashes a chip in the middle of the display you are editing; **Identify all**
+labels every display at once. Each chip gives the connector name, its size and
+position, and the profile assigned to it with its zone count - unsaved edits included,
+so it describes what you are looking at, not what is on disk. Click a chip to dismiss
+it, or wait three seconds. The same thing from a terminal:
+
+```bash
+python3 -m fancyzones identify            # every display
+python3 -m fancyzones identify DP-0       # just one
+```
 
 Nothing is written until you save, and the daemon reloads the file on change, so
 a save takes effect immediately. By hand works too:
@@ -326,6 +340,7 @@ of a wider strip below those windows.
 ./tools/test_editor.py          # editing model, save round-trip, Settings tab
 ./tools/test_install.py         # installs into a throwaway HOME and runs it
 ./tools/check_overlay.py        # does the overlay paint where it should
+./tools/check_identify.py       # do the identify chips paint, and stay in the box
 python3 -m fancyzones doctor    # environment
 python3 -m fancyzones probe     # live detector output; press q to quit
 ./tools/probe_events.py         # what X really sends on move / restack / map

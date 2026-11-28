@@ -241,8 +241,20 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
 * Click-through comes from an empty input shape:
   `window.input_shape_combine_region(cairo.Region())`. Verify with the SHAPE
   extension, kind `ShapeInput` (= 2), expecting zero rectangles.
+* The identify chip is the same override-redirect trick with the opposite input
+  setting: it *keeps* its input shape, because clicking a chip should dismiss it.
+  That also makes it the one overlay able to interact with a pointer grab, so it is
+  shown from the editor or the CLI and never from the daemon mid-drag; unlike the
+  drag overlay it has never been exercised against another client's grab.
 * `Gdk.Window.move_resize()` takes 4 arguments here, not 5.
 * GTK3 exposes `monitors-changed` on `GdkScreen`, not `GdkDisplay`.
+* **Pango pre-centres glyphs inside a fixed-width layout.** With `set_width(700)` and
+  `ALIGN_CENTER`, a short line reports `logical.x` ~294 - the offset is already in the
+  extents. So centring by moving to `(w - logical.width) / 2` shifts it again, and
+  every line drifts right; place the *box* at `(w - inner_w) / 2` instead. The
+  alternative failure is not setting a width at all: then `logical.width` is the
+  natural text width, a long profile name runs past the chip, and the window clips it -
+  on a portrait panel whose chip is narrowest, the third line simply vanished.
 
 ## Grabbing keys
 
@@ -321,5 +333,25 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   (Cinnamon does not implement GNOME Shell's screenshot D-Bus API), so ordinary
   application windows are absent from captures. Pixel tests must account for
   that; take two baselines to also exclude live content such as video.
+* **A baseline pair is not enough when the wallpaper animates.** This desktop runs a
+  moving aurora, and "nothing changed outside the widget" failed on it: a band above
+  the chip had drifted between the first baseline and the flash frame even though
+  nothing of ours was painted there. Take a fourth frame *after* the widget is gone
+  and set the bar by the observed drift (`B→D` spans roughly the flash) instead of by
+  zero - `tools/check_identify.py`. Better still, test regions the animation cannot
+  reach: inside an opaque fill, ask whether the pixel still has the colour that was
+  painted rather than whether it changed.
+* **`_rgb()` returns 0..1 floats; screenshots are 0..255.** Comparing the two made
+  every fill pixel of a chip look like stray text - 186/186 "foreign" pixels in a band
+  that was visibly empty. Scale before comparing, and let the measured blend set the
+  tolerance: 0.94 alpha over a bright wallpaper moves a fill pixel ~20 summed channels,
+  while near-white glyphs land some 600 away.
+* **A mutation test is the only proof a pixel test works.** The first version of the
+  overflow check passed against deliberately broken code, because it compared the chip's
+  own opaque fill against a desktop baseline - which differs everywhere by definition,
+  or matched nothing, depending on the bug. Break the code on purpose and watch the
+  check fail, per display: unconstrained text registered 10-98% stray pixels on the
+  landscape panel and none on the portrait ones, so a single-display test would have
+  missed it.
 * `pkill -f fancyzones` kills the shell running it, because the pattern matches
   the shell's own command line. Use a bracketed pattern or kill by PID.

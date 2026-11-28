@@ -139,6 +139,45 @@ def cmd_probe(args) -> int:
 
 
 # ------------------------------------------------------------------------ doctor
+def cmd_identify(args) -> int:
+    """Flash a chip on each display naming it, its geometry and its layout.
+
+    The editor has the same two buttons; this is for answering "which one is DP-0?"
+    straight from a terminal. Chips are ordinary GTK windows, so the default loop
+    has to keep turning until they time out - otherwise this process exits and takes
+    them with it before anything reaches the screen.
+    """
+    from ._gi import Gtk
+    from .display import list_monitors
+    from .identify import badge_lines, flash
+
+    cfg = Config.load()
+    monitors = list_monitors()
+    if args.monitor:
+        want = args.monitor.lower()
+        picks = [m for m in monitors if m.name.lower() == want
+                 or m.key.lower() == want]
+        if not picks:
+            print(f"no display named {args.monitor!r}. Known displays: "
+                  + ", ".join(m.name for m in monitors), file=sys.stderr)
+            return 2
+        monitors = picks
+    items = []
+    for m in monitors:
+        lay = cfg.layout_for(m.key)
+        items.append((m, badge_lines(m, lay.name if lay else None,
+                                     len(lay.zones) if lay else 0)))
+    flash(items, colors=cfg.settings.colors, seconds=args.seconds)
+    # The chips are this process's own windows: when it exits they are gone, so the
+    # loop has to outlast the timeout rather than race it.
+    deadline = time.monotonic() + max(0.5, args.seconds) + 0.5
+    while time.monotonic() < deadline:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.02)
+    return 0
+
+
 def cmd_doctor(_args) -> int:
     problems: list[str] = []
     notes: list[str] = []
@@ -552,6 +591,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("editor", help="graphical layout editor")
     sp.set_defaults(func=lambda a: _editor(a))
+
+    sp = sub.add_parser(
+        "identify",
+        help="name each display on the screen itself, with its layout")
+    sp.add_argument("monitor", nargs="?",
+                    help="flash only this display, e.g. 'identify DP-0'")
+    sp.add_argument("--seconds", type=float, default=3.0,
+                    help="how long to show each chip (default 3)")
+    sp.set_defaults(func=cmd_identify)
 
     sp = sub.add_parser("config", help="print the config file path")
     sp.set_defaults(func=lambda a: print(config_path()) or 0)

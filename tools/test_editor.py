@@ -215,6 +215,63 @@ def settings_tests(win, r: Report) -> None:
             probe3.daemon_label.get_text())
 
 
+def identify_tests(win, r: Report) -> None:
+    """The "which display is which" chips - text, placement, and the live flash."""
+    from fancyzones import identify
+    from fancyzones.display import Monitor
+    from fancyzones.geometry import Rect
+    from fancyzones.identify import badge_lines, badge_rect
+
+    print("\nidentify")
+    big = Monitor(name="DP-4", geom=Rect(0, 103, 2160, 3840),
+                  work=Rect(0, 103, 2160, 3840), primary=True)
+    other = Monitor(name="DP-0", geom=Rect(6000, 0, 2160, 3840),
+                    work=Rect(6000, 0, 2160, 3840))
+    lines = badge_lines(big, "Portrait · Sidebar + 3 rows", 6)
+    r.check("a chip names the display and says which is primary",
+            lines[0] == "DP-4 · primary", lines[0])
+    r.check("its geometry line gives size and position - what separates two "
+            "identical panels", lines[1] == "2160x3840 at 0,103", lines[1])
+    r.check("the profile and zone count are on the chip",
+            "Portrait · Sidebar + 3 rows" in lines[-1] and "6 zones" in lines[-1],
+            lines[-1])
+    plain = badge_lines(other)
+    r.check("a display with nothing assigned says so rather than inventing one",
+            plain[0] == "DP-0" and "no profile" in plain[-1],
+            f"{plain[0]} / {plain[-1]}")
+
+    rect = badge_rect(big)
+    cx, cy = big.geom.x + big.geom.w / 2, big.geom.y + big.geom.h / 2
+    r.check("the chip is centred on its own display",
+            abs(rect.x + rect.w / 2 - cx) <= 1 and abs(rect.y + rect.h / 2 - cy) <= 1,
+            f"{rect.as_tuple()} centre ({cx:.0f},{cy:.0f})")
+    r.check("and never leaves it", big.geom.contains(rect.x, rect.y)
+            and big.geom.contains(rect.right - 1, rect.bottom - 1),
+            f"{rect.as_tuple()} in {big.geom.as_tuple()}")
+    tiny = badge_rect(Monitor(name="VGA-0", geom=Rect(0, 0, 640, 480),
+                              work=Rect(0, 0, 640, 480)))
+    r.check("even a small display is not covered by it",
+            tiny.w <= 640 and tiny.h <= 480, tiny.as_tuple())
+
+    # The live path: real chips on real displays, destroyed again immediately.
+    win._identify_all()
+    pump()
+    names = sorted(b.monitor.name for b in identify._open)
+    r.check("Identify all puts one chip on every display",
+            names == sorted(m.name for m in win.monitors), f"{names}")
+    win._identify_here()
+    pump()
+    r.check("a second press replaces what was showing instead of stacking",
+            [b.monitor.name for b in identify._open] == [win.monitors[0].name],
+            f"{[b.monitor.name for b in identify._open]}")
+    r.check("and it reports what it identified",
+            "identified" in win.status.get_text(), win.status.get_text()[:60])
+    identify.close_all()
+    pump()
+    r.check("close_all leaves nothing on screen", not identify._open,
+            f"{len(identify._open)} still up")
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="fz-editor-test-")
     cfg_path = os.path.join(tmp, "config.json")
@@ -347,6 +404,7 @@ def main() -> int:
             f"worst difference {worst:.2f}px over {len(canvas.zones)} zones")
 
     settings_tests(win, r)
+    identify_tests(win, r)
 
     win.destroy()
     total = r.ok + len(r.bad)
