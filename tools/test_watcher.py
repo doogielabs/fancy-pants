@@ -40,10 +40,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from Xlib import X  # noqa: E402
 
-from fancyzones.display import Monitor  # noqa: E402
-from fancyzones.geometry import Rect  # noqa: E402
-from fancyzones.watcher import DragWatcher  # noqa: E402
-from fancyzones.xwin import WindowInfo  # noqa: E402
+from fancypants.display import Monitor  # noqa: E402
+from fancypants.geometry import Rect  # noqa: E402
+from fancypants.watcher import DragWatcher  # noqa: E402
+from fancypants.xwin import WindowInfo  # noqa: E402
 
 
 class StubXWin:

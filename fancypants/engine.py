@@ -22,7 +22,7 @@ from .overlay import OverlaySet
 from .watcher import Drag, DragWatcher, TearOff
 from .xwin import WindowInfo, XWin, modifier_mask_for
 
-log = logging.getLogger("fancy-zones")
+log = logging.getLogger(__name__)
 
 
 def _zone_label(indices: tuple[int, ...]) -> str:
@@ -118,7 +118,7 @@ class Engine:
     ) -> list[Rect]:
         """Resolve zone fractions to root pixels for one display.
 
-        The arithmetic is :func:`~fancyzones.geometry.resolve_zones`, shared with
+        The arithmetic is :func:`~fancypants.geometry.resolve_zones`, shared with
         the editor's preview and the identify flash so that what is drawn is what a
         drop does.
         """

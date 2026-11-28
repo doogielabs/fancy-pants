@@ -1,19 +1,19 @@
 """Command line interface.
 
-    fancy-zones run            start the daemon (what autostart runs)
-    fancy-zones stop           stop the running daemon
-    fancy-zones status         what the daemon would see right now
-    fancy-zones monitors       list displays, keys and assigned layouts
-    fancy-zones layouts        list layouts
-    fancy-zones assign MON LAYOUT
-    fancy-zones snap [N]       snap the focused window into zone N (default 1)
-    fancy-zones probe          live drag detector, for diagnosing detection
-    fancy-zones doctor         environment sanity check
-    fancy-zones set KEY VALUE  change one setting (no value prints it)
-    fancy-zones wm-tile off    stop the WM tiling edge drops itself
-    fancy-zones editor         graphical layout editor (Settings tab too)
-    fancy-zones install ...    launcher on PATH, menu entry, icon, autostart
-    fancy-zones autostart ...  install/remove the login autostart entry
+    fancy-pants run            start the daemon (what autostart runs)
+    fancy-pants stop           stop the running daemon
+    fancy-pants status         what the daemon would see right now
+    fancy-pants monitors       list displays, keys and assigned layouts
+    fancy-pants layouts        list layouts
+    fancy-pants assign MON LAYOUT
+    fancy-pants snap [N]       snap the focused window into zone N (default 1)
+    fancy-pants probe          live drag detector, for diagnosing detection
+    fancy-pants doctor         environment sanity check
+    fancy-pants set KEY VALUE  change one setting (no value prints it)
+    fancy-pants wm-tile off    stop the WM tiling edge drops itself
+    fancy-pants editor         graphical layout editor (Settings tab too)
+    fancy-pants install ...    launcher on PATH, menu entry, icon, autostart
+    fancy-pants autostart ...  install/remove the login autostart entry
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import Callable
 
 from Xlib import Xatom
 
+from . import APP_ID, APP_NAME, __version__
 from .config import Config, config_path, pid_alive, read_status
 from .defaults import seed
 from .display import list_monitors
@@ -154,6 +155,7 @@ def cmd_identify(args) -> int:
     from .geometry import resolve_zones
     from .identify import Chip, badge_lines, flash
 
+    _claim_program_name()
     cfg = Config.load()
     monitors = list_monitors()
     if args.monitor:
@@ -310,26 +312,26 @@ def cmd_doctor(_args) -> int:
     print(f"layouts       {len(cfg.layouts)}, assigned monitors {len(cfg.monitors)}")
     for m in monitors:
         if not cfg.layout_for(m.key):
-            problems.append(f"{m.name} has no layout assigned (run: fancy-zones seed)")
+            problems.append(f"{m.name} has no layout assigned (run: fancy-pants seed)")
 
     tiling = _gsettings_get(*EDGE_TILING)
     if tiling == "true":
         notes.append(
             "WM edge tiling is ON: drops near screen edges and corners get tiled "
             "by Muffin itself, which fights zone placement "
-            "(fix: fancy-zones wm-tile off)"
+            "(fix: fancy-pants wm-tile off)"
         )
 
     from . import installer
 
     inst = installer.status()
     where = str(inst["launcher"]) if inst["launcher"] else None
-    print(f"installed     {where or 'no (run: fancy-zones install)'}")
+    print(f"installed     {where or 'no (run: fancy-pants install)'}")
     if inst["launcher"] and not inst["on_path"]:
-        notes.append("~/.local/bin is not on PATH, so `fancy-zones` will not be "
+        notes.append("~/.local/bin is not on PATH, so `fancy-pants` will not be "
                      "found in a terminal")
     if not inst["autostart"]:
-        notes.append("no login autostart entry (fancy-zones autostart install)")
+        notes.append("no login autostart entry (fancy-pants autostart install)")
 
     report = read_status()
     if report and report.get("running") and pid_alive(report.get("pid")):
@@ -345,7 +347,7 @@ def cmd_doctor(_args) -> int:
         for note in refused:
             notes.append(f"shortcut: {note}")
     else:
-        print("daemon        not running (fancy-zones run)")
+        print("daemon        not running (fancy-pants run)")
 
     for n in notes:
         print(f"note          {n}")
@@ -458,7 +460,7 @@ def cmd_set(args) -> int:
               "editor; this only sets the default for new layouts")
     elif args.key.startswith("hotkeys.") and got:
         # Say what the daemon will do with it, not just that it was written.
-        print("note: quotes help - fancy-zones set hotkeys.restore '<Super><Alt>u'")
+        print("note: quotes help - fancy-pants set hotkeys.restore '<Super><Alt>u'")
     print("saved; a running daemon picks this up within two seconds")
     return 0
 
@@ -483,7 +485,7 @@ def cmd_wm_tile(args) -> int:
         print(f"{schema} {key} = {current}")
         if current == "true":
             print("  this steals drops near screen edges and corners from "
-                  "fancy-zones; run: fancy-zones wm-tile off")
+                  "fancy-pants; run: fancy-pants wm-tile off")
         return 0
 
     ok, err = _gsettings_set(schema, key, want)
@@ -492,7 +494,7 @@ def cmd_wm_tile(args) -> int:
         return 1
     now = _gsettings_get(schema, key)
     print(f"{schema} {key} = {now}")
-    print("edge tiling off - fancy-zones now owns drops"
+    print("edge tiling off - fancy-pants now owns drops"
           if now == "false" else
           "edge tiling on again - drops near edges and corners may be hijacked")
     return 0
@@ -507,7 +509,7 @@ def cmd_autostart(args) -> int:
 
     Kept as its own command because it is the first thing to try after installing,
     but the file it writes comes from installer.py now: the old hand-written entry
-    said ``Exec=/usr/bin/env python3 -m fancyzones run``, which a login session
+    said ``Exec=/usr/bin/env python3 -m fancypants run``, which a login session
     cannot resolve, so autostart appeared to work and did nothing.
     """
     from . import installer
@@ -522,7 +524,7 @@ def cmd_autostart(args) -> int:
     print(f"autostart -> {wrote['autostart']}")
     print(f"  runs     {wrote['launcher']} run")
     print("Takes effect at the next login; start it now with "
-          "`fancy-zones run` (or log out and back in).")
+          "`fancy-pants run` (or log out and back in).")
     return 0
 
 
@@ -538,9 +540,15 @@ def cmd_install(args) -> int:
             print("nothing was installed")
         return 0
 
+    # Look before installing, so the user is told what disappeared and not left
+    # wondering whether the rename had silently deleted something of theirs.
+    stale = [p for p in installer.legacy_paths().values() if p.exists()]
     wrote = installer.install(autostart=not args.no_autostart)
     for name, path in wrote.items():
         print(f"wrote {path}")
+    for path in stale:
+        if not path.exists():
+            print(f"retired {path}  (installed under the old name)")
     print(f"\nproject: {installer.repo_root()}")
     st = installer.status()
     if not st["on_path"]:
@@ -615,8 +623,12 @@ def cmd_test_window(args) -> int:
 # ------------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="fancy-zones", description="FancyZones-style zones for X11 desktops"
+        prog=APP_ID, description="FancyZones-style zones for X11 desktops"
     )
+    # A version worth printing: support questions ("which version was that?") are
+    # otherwise unanswerable on a machine where the app was never pip-installed.
+    p.add_argument("--version", action="version",
+                   version=f"{APP_ID} {__version__}")
     sub = p.add_subparsers(dest="cmd")
 
     sp = sub.add_parser("run", help="start the daemon")
@@ -692,7 +704,7 @@ def build_parser() -> argparse.ArgumentParser:
         "install",
         help="launcher on PATH, menu entry and icon (and autostart)",
         description=(
-            "The project stays a checkout; this writes ~/.local/bin/fancy-zones "
+            "The project stays a checkout; this writes ~/.local/bin/fancy-pants "
             "plus a menu entry and icon that call it. Re-run it after moving the "
             "project. No pip, no root."
         ),
@@ -709,7 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--y", type=int, default=1400)
     sp.add_argument("--w", type=int, default=900)
     sp.add_argument("--h", type=int, default=600)
-    sp.add_argument("--title", default="fancy-zones test window")
+    sp.add_argument("--title", default="fancy-pants test window")
     sp.add_argument("--seconds", type=float, default=120.0)
     sp.set_defaults(func=cmd_test_window)
     return p
@@ -718,7 +730,37 @@ def build_parser() -> argparse.ArgumentParser:
 def _run(args) -> int:
     from .app import App
 
+    _claim_program_name()
     return App(verbose=args.verbose).run()
+
+
+def _claim_program_name() -> None:
+    """Tell GLib - and through it X - who this process is, before any window exists.
+
+    GTK builds ``WM_CLASS`` from the program name, and running the app as
+    ``python3 -m fancypants editor`` makes that name ``__main__.py``. The result was
+    a taskbar entry with no icon beside a launcher entry that did have one, plus an
+    editor window that could only be found by class if you knew to search for
+    ``__main__.py`` - which is exactly what the identify feature had to do while
+    testing. Setting it here makes the class match ``StartupWMClass`` in the desktop
+    file the installer writes.
+
+    Guarded because not every command needs a display, and this must not be the
+    reason `fancy-pants status` fails on a machine without GTK.
+    """
+    try:
+        from ._gi import GLib, Gdk
+
+        GLib.set_prgname(APP_ID)
+        GLib.set_application_name(APP_NAME)
+        # set_prgname only moves the *instance* half of WM_CLASS. Measured: with
+        # just that, the editor reported ('fancy-pants', '__main__.py') - the class
+        # GDK had already derived from the interpreter's entry point, which is the
+        # half a taskbar matches on. Setting it explicitly is the difference between
+        # StartupWMClass working and a generic icon beside the launcher's own.
+        Gdk.set_program_class(APP_ID)
+    except Exception:
+        pass
 
 
 def _stop(_args) -> int:
@@ -731,7 +773,7 @@ def _stop(_args) -> int:
     report = read_status()
     pid = report.get("pid") if report else None
     if not pid_alive(pid):
-        print("no fancy-zones daemon is running")
+        print("no fancy-pants daemon is running")
         return 0
     pid = int(pid)
     try:
@@ -812,7 +854,7 @@ def _monitors(args) -> int:
 def _layouts(args) -> int:
     cfg = Config.load()
     if not cfg.layouts:
-        print("no layouts yet - run: fancy-zones seed")
+        print("no layouts yet - run: fancy-pants seed")
     for name, lay in sorted(cfg.layouts.items()):
         used = [k for k, v in cfg.monitors.items() if v == name]
         suffix = f"  -> {', '.join(used)}" if used else ""
@@ -824,10 +866,10 @@ def _assign(args) -> int:
     cfg = Config.load()
     mon = _resolve_monitor(cfg, args.monitor)
     if mon is None:
-        print(f"unknown display {args.monitor!r}; try: fancy-zones monitors")
+        print(f"unknown display {args.monitor!r}; try: fancy-pants monitors")
         return 2
     if args.layout not in cfg.layouts:
-        print(f"unknown layout {args.layout!r}; try: fancy-zones layouts")
+        print(f"unknown layout {args.layout!r}; try: fancy-pants layouts")
         return 2
     cfg.monitors[mon.key] = args.layout
     cfg.save()
@@ -880,11 +922,16 @@ def _snap(args) -> int:
 def _editor(args) -> int:
     try:
         from .editor import run_editor
-    except ImportError:
-        print("The layout editor is not built yet.\n"
-              "Edit zones in ~/.config/fancy-zones/config.json for now "
-              "(see README.md).")
+    except ImportError as exc:
+        # Not "the editor is not built yet" - it is, and that message sent people to
+        # edit JSON by hand for what is always a missing system package.
+        print(f"The layout editor could not start: {exc}\n"
+              "It needs the GTK 3 bindings your desktop already ships:\n"
+              "  sudo apt install python3-gi gir1.2-gtk-3.0 python3-cairo\n"
+              "Zones can still be edited by hand in "
+              f"{config_path()} while that is sorted out.")
         return 1
+    _claim_program_name()
     return run_editor()
 
 

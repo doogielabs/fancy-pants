@@ -3,7 +3,7 @@
 Everything here edits the same ``Config`` object the layout canvases use; nothing
 reaches disk until the editor saves, and a running daemon reloads the file within
 two seconds of that. Values are checked by pushing them back through
-``Settings.from_json`` - the same path ``fancy-zones set`` uses - so the GUI
+``Settings.from_json`` - the same path ``fancy-pants set`` uses - so the GUI
 cannot store something the daemon would have to repair on load.
 
 Shortcuts are *recorded* rather than typed: click a binding, press the
@@ -553,7 +553,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType_YES_NO, text="Restore every setting?")
         confirm.format_secondary_text(
-            "Behaviour and shortcuts go back to what ships with fancy-zones. "
+            "Behaviour and shortcuts go back to what ships with fancy-pants. "
             "Zone layouts are not touched. Nothing is written until you save.")
         answer = confirm.run()
         confirm.destroy()
@@ -584,7 +584,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         if not status.get("running") or not pid_alive(status.get("pid")):
             # The file outlives the process, so trust the pid, not the claim.
             self._set_status("the daemon is not running - start it with "
-                             "`fancy-zones run`, these bindings apply when it does")
+                             "`fancy-pants run`, these bindings apply when it does")
             return
         if not status.get("hotkeys_on", True):
             self._set_status("keyboard snapping is switched off "

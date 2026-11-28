@@ -51,11 +51,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones._gi import Gtk  # noqa: E402
-from fancyzones.config import Config  # noqa: E402
-from fancyzones.display import list_monitors  # noqa: E402
-from fancyzones.geometry import Rect, resolve_zones  # noqa: E402
-from fancyzones.identify import (Chip, badge_lines, badge_rect, close_all,  # noqa: E402
+from fancypants._gi import Gtk  # noqa: E402
+from fancypants.config import Config  # noqa: E402
+from fancypants.display import list_monitors  # noqa: E402
+from fancypants.geometry import Rect, resolve_zones  # noqa: E402
+from fancypants.identify import (Chip, badge_lines, badge_rect, close_all,  # noqa: E402
                                  flash)
 
 DIFF_THRESHOLD = 30      # summed channel change that counts as "changed"
@@ -263,7 +263,7 @@ def main() -> int:
     # painted, with room for the 6% of background that 0.94 alpha lets through. The
     # bands stop short of the corners, where the rounded outline lets the desktop
     # through, and outside the stroke itself.
-    from fancyzones.identify import _rgb
+    from fancypants.identify import _rgb
 
     # _rgb() gives 0..1 floats; screenshots are 0..255. Mixing the two makes every
     # fill pixel look like stray text. The 6% of background that 0.94 alpha lets

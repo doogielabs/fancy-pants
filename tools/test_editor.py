@@ -5,7 +5,7 @@ Drives EditorWindow and ZoneCanvas programmatically - grids, split, arrange,
 nudge, grow, delete, undo, save/reload - and checks the invariants that matter:
 zones stay inside the display, survive a save, and never vanish silently.
 
-Uses a throwaway config file, so your real ~/.config/fancy-zones is untouched.
+Uses a throwaway config file, so your real ~/.config/fancy-pants is untouched.
 No pixels are inspected; run it any time.
 """
 
@@ -18,9 +18,9 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones._gi import Gdk, Gtk  # noqa: E402
-from fancyzones.config import Config  # noqa: E402
-from fancyzones.editor import MIN_FRACTION, EditorWindow  # noqa: E402
+from fancypants._gi import Gdk, Gtk  # noqa: E402
+from fancypants.config import Config  # noqa: E402
+from fancypants.editor import MIN_FRACTION, EditorWindow  # noqa: E402
 
 
 def pump(times: int = 3) -> None:
@@ -60,8 +60,8 @@ def invariants(canvas, label: str, r: Report) -> None:
 
 def settings_tests(win, r: Report) -> None:
     """The Settings tab: does what is on screen match what gets written?"""
-    from fancyzones.config import Settings
-    from fancyzones.settingspage import SettingsPage
+    from fancypants.config import Settings
+    from fancypants.settingspage import SettingsPage
 
     print("\nsettings tab")
     page = win.settings_page
@@ -217,10 +217,10 @@ def settings_tests(win, r: Report) -> None:
 
 def identify_tests(win, r: Report) -> None:
     """The "which display is which" chips - text, placement, and the live flash."""
-    from fancyzones import identify
-    from fancyzones.display import Monitor
-    from fancyzones.geometry import Rect
-    from fancyzones.identify import badge_lines, badge_rect
+    from fancypants import identify
+    from fancypants.display import Monitor
+    from fancypants.geometry import Rect
+    from fancypants.identify import badge_lines, badge_rect
 
     print("\nidentify")
     big = Monitor(name="DP-4", geom=Rect(0, 103, 2160, 3840),
@@ -409,7 +409,7 @@ def main() -> int:
             f"worst error {worst:.4f}")
 
     # --- what the editor draws must be what the daemon places ---------------
-    from fancyzones.engine import Engine
+    from fancypants.engine import Engine
 
     canvas.apply_grid(3, 2)
     canvas.gap_px = 8

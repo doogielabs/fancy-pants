@@ -67,7 +67,7 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   default): drop a window on a screen edge or corner and the WM resizes it to a
   half or quarter of the work area, in the same gesture. Two writers, one window
   - the result depends on who wrote last, which looks like "corner drops come out
-  half-placed". Turn it off (`fancy-zones wm-tile off`); the tell-tale is a window
+  half-placed". Turn it off (`fancy-pants wm-tile off`); the tell-tale is a window
   sitting at the raw work-area edge (x=2160) rather than the zone inset (x=2164).
 * **Several windows may legitimately occupy one zone** - stacked, whichever is
   focused on top. A swap therefore needs an *unambiguous* occupant: with two or
@@ -310,7 +310,7 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   every other client's passive grab unable to activate for the rest of the hold, and
   X has no query for who holds the keyboard.
   * Consequence for users: the default `<Super><Alt>` prefix fires only if Alt (or
-    Ctrl/Shift) goes down before Super. `fancy-zones status` counts presses, so
+    Ctrl/Shift) goes down before Super. `fancy-pants status` counts presses, so
     "did my keystroke reach us?" is answerable without guessing.
   * It is not fixable from here without grabbing Super itself, which replaces the
     desktop's own binding for it - the last XGrabKey on a key/mod wins. Not worth
@@ -377,11 +377,11 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
 
 * **A `.desktop` `Exec=` line cannot find a Python package on its own.** A login
   session has no `PYTHONPATH` and no idea where a checkout lives, so
-  `Exec=/usr/bin/env python3 -m fancyzones run` launches something that exits
+  `Exec=/usr/bin/env python3 -m fancypants run` launches something that exits
   immediately - silently, with no notification, and the only symptom is that
   nothing ever snaps. Point both the menu entry and the autostart entry at a
   generated shim that exports `PYTHONPATH` itself (`installer.py`).
-* **Test that path the way logind will run it**: `env -i ~/.local/bin/fancy-zones
+* **Test that path the way logind will run it**: `env -i ~/.local/bin/fancy-pants
   --help`. Inheriting the test runner's environment proves nothing;
   `tools/test_install.py` runs the launcher with `env -i` for exactly that reason.
 
@@ -428,5 +428,5 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   pointer really is over it before believing a result - `tools/check_click_through.py`.
 * XTEST's kwargs are `event_type, detail, time, root, x, y` - there is no `rootX`,
   and `query_pointer().child` / `event.window` are `Window` objects, not ints.
-* `pkill -f fancyzones` kills the shell running it, because the pattern matches
+* `pkill -f fancypants` kills the shell running it, because the pattern matches
   the shell's own command line. Use a bracketed pattern or kill by PID.

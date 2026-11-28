@@ -4,7 +4,7 @@
 The interesting property is not that files exist. It is that the launcher finds
 the package from wherever the checkout lives, in an environment that knows
 nothing about it - which is exactly what the old autostart entry got wrong. It
-said ``Exec=/usr/bin/env python3 -m fancyzones run`` with nothing on the Python
+said ``Exec=/usr/bin/env python3 -m fancypants run`` with nothing on the Python
 path, so login produced a daemon-shaped no-op and the only symptom was that
 snapping did nothing.
 
@@ -22,12 +22,11 @@ import os
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones import installer  # noqa: E402
+from fancypants import installer  # noqa: E402
 
 
 class Report:
@@ -56,6 +55,32 @@ def main() -> int:
         r.check(f"{name} was written", name in wrote and wrote[name].exists(),
                 str(wrote.get(name)))
 
+    menu_text = wrote["menu"].read_text()
+    r.check("the menu entry claims the WM_CLASS the app tells X",
+            f"StartupWMClass={installer.APP_ID}" in menu_text,
+            "without it the taskbar shows a second, generic entry beside the editor")
+
+    # A rename leaves the old name's files behind, and two autostart entries pointing
+    # at one checkout means login starts a daemon and then a second that refuses on
+    # the lock - which looks exactly like the new version being broken.
+    legacy = installer.legacy_paths(home)
+    for path in legacy.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# installed under the old name\n")
+    installer.install(home=home)
+    r.check("install retires what the previous name installed",
+            not any(p.exists() for p in legacy.values()),
+            f"{sum(1 for p in legacy.values() if p.exists())} of {len(legacy)} survive")
+    r.check("and doing it again is not an error",
+            installer.remove_legacy(home) == [])
+
+    for path in legacy.values():
+        path.write_text("# installed under the old name\n")
+    installer.remove_legacy(home, keep_autostart=True)
+    r.check("keep_autostart spares the old autostart entry too",
+            legacy["autostart"].exists() and not legacy["launcher"].exists(),
+            str({k: v.exists() for k, v in legacy.items()}))
+
     launcher = wrote["launcher"]
     mode = launcher.stat().st_mode
     r.check("the launcher is executable", bool(mode & 0o100), oct(mode))
@@ -65,7 +90,7 @@ def main() -> int:
     proc = subprocess.run(["/usr/bin/env", "-i", str(launcher), "--help"],
                           capture_output=True, text=True, timeout=60)
     r.check("the launcher runs the package in an empty environment",
-            proc.returncode == 0 and "fancy-zones" in (proc.stdout + proc.stderr),
+            proc.returncode == 0 and "fancy-pants" in (proc.stdout + proc.stderr),
             f"exit={proc.returncode} {proc.stderr.strip()[:120]}")
 
     proc = subprocess.run(["/usr/bin/env", "-i", str(launcher), "config"],
@@ -81,15 +106,22 @@ def main() -> int:
     r.check("autostart runs the daemon through the launcher",
             f"Exec={launcher} run" in autostart, _grep(autostart, "Exec"))
     r.check("neither asks python to find the package by itself",
-            "-m fancyzones" not in menu and "-m fancyzones" not in autostart)
+            "-m fancypants" not in menu and "-m fancypants" not in autostart)
     r.check("both name an icon that exists",
-            "Icon=fancy-zones" in menu and "Icon=fancy-zones" in autostart)
+            "Icon=fancy-pants" in menu and "Icon=fancy-pants" in autostart)
 
-    try:
-        ET.fromstring(wrote["icon"].read_text())
-        r.check("the icon is valid SVG", True)
-    except ET.ParseError as exc:
-        r.check("the icon is valid SVG", False, str(exc))
+    # The icon: copied, not generated, and the header is the only check that can be
+    # done without Pillow (which is a tools extra, not something to require here).
+    png = wrote["icon"].read_bytes()
+    r.check("the installed icon is a PNG", png[:8] == b"\x89PNG\r\n\x1a\n",
+            f"{len(png)} bytes, starts {png[:4]!r}")
+    sizes = sorted(int(p.parent.parent.name.split("x")[0])
+                   for p in (home / ".local/share/icons/hicolor").glob(
+                       "*/apps/fancy-pants.png"))
+    r.check("every size bucket from the checkout is installed",
+            len(sizes) >= 5 and 48 in sizes, f"sizes={sizes}")
+    r.check("and the one status names is the largest of them",
+            installer.ICON_PRIMARY in sizes, f"primary={installer.ICON_PRIMARY}")
 
     st = installer.status(home=home)
     r.check("status reports all four installed",
@@ -105,10 +137,12 @@ def main() -> int:
             wrote["launcher"].read_text() == moved)
 
     gone = installer.remove(home=home)
-    r.check("remove deletes every file it wrote", len(gone) == 4,
-            ", ".join(p.name for p in gone))
+    r.check("remove deletes the launcher, menu, autostart and every icon size",
+            len(gone) == 3 + len(sizes), f"{len(gone)} removed, {len(sizes)} icons")
     r.check("nothing is left behind",
-            not any(p.exists() for p in installer.paths(home).values()))
+            not any(p.exists() for p in installer.paths(home).values())
+            and not installer.installed_icons(home),
+            ", ".join(str(p) for p in installer.installed_icons(home)[:3]))
     st = installer.status(home=home)
     r.check("status then reports nothing installed",
             not any(st.get(k) for k in ("launcher", "menu", "icon", "autostart")))
@@ -143,7 +177,7 @@ def lock_checks(r: Report) -> None:
     stopped working", not as two processes. Only ``acquire_lock`` is exercised, on
     a stub, with the state directory pointed somewhere temporary.
     """
-    from fancyzones.app import App
+    from fancypants.app import App
 
     class Stub:                       # acquire_lock only touches _lock_fd
         _lock_fd = -1
@@ -157,7 +191,7 @@ def lock_checks(r: Report) -> None:
         r.check("a second one is refused, naming the holder",
                 bool(why) and str(os.getpid()) in why, why or "no refusal")
         r.check("the lock file is where the state dir says",
-                (Path(os.environ["XDG_STATE_HOME"]) / "fancy-zones"
+                (Path(os.environ["XDG_STATE_HOME"]) / "fancy-pants"
                  / "daemon.lock").exists())
         os.close(first._lock_fd)      # what process exit does for real
         r.check("and it is free again once the holder is gone",

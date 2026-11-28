@@ -218,7 +218,7 @@ class Hotkeys:
             "zone_prefix": str(hk.get("zone_prefix", "")),
             "bindings": self.report(),
             "zone_key_failures": self.zone_key_failures(),
-            # Counted, not sampled: press the shortcut, run `fancy-zones status`
+            # Counted, not sampled: press the shortcut, run `fancy-pants status`
             # again, and the line says which of the three stories is true.
             "pressed": self.pressed,
             "mismatched": self.mismatched,

@@ -18,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones.geometry import Rect, bounding_box, grid, span_group  # noqa: E402
+from fancypants.geometry import Rect, bounding_box, grid, span_group  # noqa: E402
 
 TOL = 26          # matches Settings.span_tolerance_px
 

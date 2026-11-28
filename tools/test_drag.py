@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end tests for fancy-zones against the live window manager.
+"""End-to-end tests for fancy-pants against the live window manager.
 
 These run against your real display: they create throwaway windows, simulate a
 titlebar drag with the XTEST extension (so Muffin sees exactly what it would see
@@ -42,15 +42,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from Xlib import X, XK, Xatom  # noqa: E402
 from Xlib.ext import xtest  # noqa: E402,F401  (registers d.xtest_fake_input)
 
-from fancyzones._gi import GLib, Gtk  # noqa: E402
-from fancyzones.config import Config  # noqa: E402
-from fancyzones.defaults import seed  # noqa: E402
-from fancyzones.display import list_monitors  # noqa: E402
-from fancyzones.engine import Engine, Placement  # noqa: E402
-from fancyzones.geometry import Rect, ZoneFrac, bounding_box, span_group  # noqa: E402
-from fancyzones.hotkeys import Hotkeys  # noqa: E402
-from fancyzones.overlay import OverlaySet  # noqa: E402
-from fancyzones.xwin import XWin  # noqa: E402
+from fancypants._gi import GLib, Gtk  # noqa: E402
+from fancypants.config import Config  # noqa: E402
+from fancypants.defaults import seed  # noqa: E402
+from fancypants.display import list_monitors  # noqa: E402
+from fancypants.engine import Engine, Placement  # noqa: E402
+from fancypants.geometry import Rect, ZoneFrac, bounding_box, span_group  # noqa: E402
+from fancypants.hotkeys import Hotkeys  # noqa: E402
+from fancypants.overlay import OverlaySet  # noqa: E402
+from fancypants.xwin import XWin  # noqa: E402
 
 TOL = 12          # px tolerance when comparing geometry
 STEP_DELAY_S = 0.012
@@ -226,7 +226,7 @@ class Harness:
 def test_math(h: Harness, r: Results) -> None:
     print("math: zone resolution")
     mon = h.monitors[0]
-    from fancyzones.config import Layout
+    from fancypants.config import Layout
 
     lay = Layout(
         name="t",
@@ -929,8 +929,8 @@ def test_status(h: Harness, r: Results) -> None:
     from Xlib import error
     from Xlib.display import Display
 
-    from fancyzones.config import read_status, write_status
-    from fancyzones.hotkeys import mods_of
+    from fancypants.config import read_status, write_status
+    from fancypants.hotkeys import mods_of
 
     want_keys = {"running", "pid", "hotkeys_on", "zone_prefix",
                  "bindings", "zone_key_failures", "config",

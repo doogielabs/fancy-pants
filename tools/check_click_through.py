@@ -40,12 +40,12 @@ from Xlib import X  # noqa: E402
 from Xlib.display import Display  # noqa: E402
 from Xlib.ext import xtest  # noqa: E402  (registers Display.xtest_fake_input)
 
-from fancyzones import identify  # noqa: E402
-from fancyzones._gi import Gtk  # noqa: E402
-from fancyzones.config import Config  # noqa: E402
-from fancyzones.display import list_monitors  # noqa: E402
-from fancyzones.geometry import resolve_zones  # noqa: E402
-from fancyzones.identify import Chip, badge_lines, badge_rect, flash  # noqa: E402
+from fancypants import identify  # noqa: E402
+from fancypants._gi import Gtk  # noqa: E402
+from fancypants.config import Config  # noqa: E402
+from fancypants.display import list_monitors  # noqa: E402
+from fancypants.geometry import resolve_zones  # noqa: E402
+from fancypants.identify import Chip, badge_lines, badge_rect, flash  # noqa: E402
 
 
 def main() -> int:

@@ -1,6 +1,6 @@
 """Configuration model and persistence.
 
-Layout on disk (``$XDG_CONFIG_HOME/fancy-zones/config.json``)::
+Layout on disk (``$XDG_CONFIG_HOME/fancy-pants/config.json``)::
 
     {
       "version": 1,
@@ -21,6 +21,7 @@ import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import APP_ID, LEGACY_APP_ID
 from .geometry import ZoneFrac
 
 CONFIG_VERSION = 1
@@ -28,7 +29,7 @@ CONFIG_VERSION = 1
 
 def config_dir() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "fancy-zones"
+    return Path(base) / APP_ID
 
 
 def config_path() -> Path:
@@ -42,7 +43,52 @@ def state_dir() -> Path:
     settings never takes the logs with it, and vice versa.
     """
     base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(base) / "fancy-zones"
+    return Path(base) / APP_ID
+
+
+def legacy_dirs() -> list[Path]:
+    """The directories this app used under its previous name."""
+    cfg_base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    state_base = (os.environ.get("XDG_STATE_HOME")
+                  or Path.home() / ".local" / "state")
+    return [Path(cfg_base) / LEGACY_APP_ID, Path(state_base) / LEGACY_APP_ID]
+
+
+def migrate_legacy_dirs() -> list[tuple[Path, Path]]:
+    """Move the old ``fancy-zones`` config and state to the new names.
+
+    The rename happened because "fancy zones" reads as Microsoft's PowerToys
+    feature; nobody should lose thirteen layouts over a change of label. So the
+    move happens on first load rather than behind a migration command no one will
+    find, and it only ever acts when the new directory does not exist - a setup
+    made after the upgrade is never overwritten.
+
+    A pointer is left at the old path - as a file, deliberately not a directory, so
+    a backup script or dotfiles repo still referencing ``fancy-zones`` gets told
+    where things went instead of silently backing up nothing, while a later run does
+    not mistake the breadcrumb for a second setup to migrate. Returns
+    ``(old, new)`` for what moved.
+    """
+    moved: list[tuple[Path, Path]] = []
+    for old in legacy_dirs():
+        if not old.is_dir():
+            continue
+        new = old.parent / APP_ID
+        if new.exists():
+            continue          # already migrated, or a fresh setup we must not clobber
+        try:
+            old.rename(new)
+        except OSError:
+            continue          # cross-device or permissions: leave it, defaults will seed
+        moved.append((old, new))
+        try:
+            old.write_text(
+                f"{LEGACY_APP_ID} was renamed to {APP_ID}.\n"
+                f"Whatever lived in this directory is now in {new}.\n"
+                "This file is a pointer, not a leftover - delete it if you like.\n")
+        except OSError:
+            pass              # the move worked; the breadcrumb is courtesy
+    return moved
 
 
 def status_path() -> Path:
@@ -302,6 +348,12 @@ class Config:
     # -- io ---------------------------------------------------------------
     @classmethod
     def load(cls, path: "Path | str | None" = None) -> "Config":
+        if path is None:
+            # Load has to move the pre-rename setup before it decides there is no
+            # config at all - otherwise upgrading looks exactly like the app ate
+            # thirteen layouts. An explicit path (every test does this) means the
+            # caller knows where its config is, so nothing is touched.
+            migrate_legacy_dirs()
         path = Path(path) if path else config_path()
         if not path.exists():
             cfg = cls(path=path)
@@ -316,7 +368,7 @@ class Config:
             except OSError:
                 pass
             raise SystemExit(
-                f"fancy-zones: {path} is not readable JSON ({exc}); "
+                f"fancy-pants: {path} is not readable JSON ({exc}); "
                 f"moved it aside to {backup}"
             )
         layouts = {

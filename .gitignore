@@ -5,6 +5,9 @@ build/
 dist/
 .venv/
 venv/
+# the large source artwork for tools/make_icons.py: 1.8 MB of the project's weight,
+# and the committed icons/ set is what anything actually needs
+icon.png
 # local scratch from manual testing
 *.log
 tmp/

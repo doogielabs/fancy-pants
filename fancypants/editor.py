@@ -1,6 +1,6 @@
 """Graphical layout editor.
 
-Run with ``fancy-zones editor`` (or press Super+Alt+Z while the daemon runs).
+Run with ``fancy-pants editor`` (or press Super+Alt+Z while the daemon runs).
 
 One tab per display. Zones are fractions of the display's work area, drawn to
 fit; you create them by dragging on empty space and adjust them by dragging the
@@ -34,11 +34,13 @@ import sys
 
 from ._gi import Gdk, Gtk, Pango, PangoCairo
 
+from . import APP_ID, APP_NAME
 from .config import Config, Layout, config_path
 from .defaults import seed, templates
 from .display import Monitor, list_monitors
 from .geometry import Rect, ZoneFrac, grid, resolve_zones
 from .identify import Chip, badge_lines, close_all as close_badges, flash
+from .installer import repo_root
 from .settingspage import SettingsPage
 
 MIN_FRACTION = 0.04      # smallest allowed zone
@@ -504,7 +506,7 @@ class ZoneCanvas(Gtk.DrawingArea):
 
 class EditorWindow(Gtk.Window):
     def __init__(self, cfg: Config):
-        super().__init__(title="Fancy Zones - layout editor")
+        super().__init__(title=f"{APP_NAME} - layout editor")
         self.cfg = cfg
         # GTK fires "switch-page" and SpinButton "value-changed" while we are
         # still constructing the window, so every callback bails out until the
@@ -512,7 +514,7 @@ class EditorWindow(Gtk.Window):
         self._ready = False
         self.monitors = list_monitors()
         if not self.monitors:
-            raise SystemExit("fancy-zones editor: no displays found")
+            raise SystemExit("fancy-pants editor: no displays found")
         seed(self.cfg, self.monitors)
 
         self.set_default_size(1100, 780)
@@ -858,7 +860,25 @@ class EditorWindow(Gtk.Window):
         return False
 
 
+def _use_app_icon() -> None:
+    """Give this process's windows the app icon, installed or not.
+
+    A taskbar shows whatever ``WM_CLASS`` resolves to through the icon theme, so a
+    past ``install`` is normally enough. Running straight from a checkout was the gap:
+    the window got the generic application icon, which is how "it works but looks like
+    nothing" happens during a first run. Adding the checkout's own ``icons/`` tree to
+    the theme's search path closes it, and the installed copy still wins because the
+    theme picks the best size match rather than the first hit.
+    """
+    theme = Gtk.IconTheme.get_default()
+    tree = repo_root() / "icons"
+    if tree.is_dir() and str(tree) not in theme.get_search_path():
+        theme.append_search_path(str(tree))
+    Gtk.Window.set_default_icon_name(APP_ID)
+
+
 def run_editor() -> int:
+    _use_app_icon()
     win = EditorWindow(Config.load())
     win.show_all()
     Gtk.main()

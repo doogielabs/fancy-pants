@@ -3,13 +3,13 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fancy-zones"
-version = "0.4.0"
+name = "fancy-pants"
 description = "FancyZones-style custom window zones for X11 desktops (Cinnamon/Muffin)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-keywords = ["windows", "tiling", "zones", "fancyzones", "x11", "cinnamon"]
+keywords = ["windows", "tiling", "zones", "fancyzones", "x11", "cinnamon", "muffin"]
+dynamic = ["version"]
 
 # python-xlib is the only dependency pip can supply. GTK 3, its Python bindings
 # and pycairo come from the distribution - they are what every Cinnamon desktop
@@ -18,12 +18,33 @@ keywords = ["windows", "tiling", "zones", "fancyzones", "x11", "cinnamon"]
 #   sudo apt install python3-gi python3-cairo gir1.2-gtk-3.0
 dependencies = ["python-xlib"]
 
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Desktop Environment :: Window Managers",
+]
+
+[project.urls]
+Homepage = "https://github.com/doogielabs/fancy-pants"
+Issues = "https://github.com/doogielabs/fancy-pants/issues"
+
 [project.optional-dependencies]
-# tools/check_overlay.py screenshots the overlay and diffs pixels.
+# tools/check_overlay.py and check_identify.py screenshot the screen and diff
+# pixels; nothing at runtime needs them.
 tools = ["pillow"]
 
 [project.scripts]
-fancy-zones = "fancyzones.cli:main"
+fancy-pants = "fancypants.cli:main"
 
 [tool.setuptools]
-packages = ["fancyzones"]
+packages = ["fancypants"]
+
+[tool.setuptools.dynamic]
+# One version, in the package. It used to be written twice and drifted (0.4.0 here,
+# 0.1.0 there), which is how a support question about "which version" stopped having
+# an answer. fancypants/__init__.py is now the only place it is stated.
+version = { attr = "fancypants.__version__" }

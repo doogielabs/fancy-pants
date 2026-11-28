@@ -151,7 +151,7 @@ def resolve_zones(zones: list[ZoneFrac], base: Rect, gap: int = 0, margin: int =
                   edge_full: bool = False) -> list[Rect]:
     """Fraction zones to root pixels inside ``base`` - the pure half of snapping maths.
 
-    Lives here rather than inside :class:`~fancyzones.engine.Engine` because two
+    Lives here rather than inside :class:`~fancypants.engine.Engine` because two
     other callers need exactly this arithmetic without an engine (which wants an X
     connection): the editor, to preview zones that are **still unsaved**, and
     ``identify``, to paint a display's layout on the glass. Any drift between this

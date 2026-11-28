@@ -27,7 +27,7 @@ from .hotkeys import Hotkeys
 from .overlay import OverlaySet
 from .xwin import XWin
 
-log = logging.getLogger("fancyzones")
+log = logging.getLogger(__name__)
 
 
 class App:
@@ -90,8 +90,8 @@ class App:
         except OSError:
             held = os.read(fd, 32).decode("ascii", "replace").strip()
             os.close(fd)
-            return (f"another fancy-zones daemon is already running "
-                    f"(pid {held or 'unknown'}); stop it with `fancy-zones stop`")
+            return (f"another fancy-pants daemon is already running "
+                    f"(pid {held or 'unknown'}); stop it with `fancy-pants stop`")
         os.ftruncate(fd, 0)
         os.write(fd, f"{os.getpid()}\n".encode())
         self._lock_fd = fd              # closed by the kernel when we exit
@@ -159,7 +159,7 @@ class App:
 
         self._running = True
         log.info(
-            "fancy-zones running on %s; hold %s while dragging to show zones",
+            "fancy-pants running on %s; hold %s while dragging to show zones",
             ", ".join(m.name for m in self.monitors),
             self.cfg.settings.trigger.upper() if self.cfg.settings.trigger != "none"
             else "(no modifier)",
@@ -287,7 +287,7 @@ class App:
     def launch_editor(self) -> None:
         try:
             subprocess.Popen(
-                [sys.executable, "-m", "fancyzones", "editor"],
+                [sys.executable, "-m", "fancypants", "editor"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env={**os.environ, "PYTHONPATH": _repo_root()},

@@ -30,8 +30,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones.geometry import Rect  # noqa: E402
-from fancyzones.xwin import (WindowInfo, XWin, client_for_visible,  # noqa: E402
+from fancypants.geometry import Rect  # noqa: E402
+from fancypants.xwin import (WindowInfo, XWin, client_for_visible,  # noqa: E402
                              visible_for)
 
 

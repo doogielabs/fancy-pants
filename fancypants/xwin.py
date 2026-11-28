@@ -1,4 +1,4 @@
-"""X11 window manipulation for fancy-zones (python-xlib, EWMH only).
+"""X11 window manipulation for fancy-pants (python-xlib, EWMH only).
 
 Everything the app needs from the display server lives here: enumerating managed
 windows, resolving their geometry in root coordinates, moving/resizing them, and

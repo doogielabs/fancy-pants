@@ -2,7 +2,7 @@
 
 The stock set is biased toward the two-portrait-plus-one-landscape arrangement
 this project started from, but they are plain JSON in the config file - add your
-own with the editor (``fancy-zones editor``) or by hand.
+own with the editor (``fancy-pants editor``) or by hand.
 """
 
 from __future__ import annotations

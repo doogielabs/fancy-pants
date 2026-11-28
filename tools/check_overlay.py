@@ -40,14 +40,14 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fancyzones._gi import Gtk  # noqa: E402
-from fancyzones.config import Config  # noqa: E402
-from fancyzones.defaults import seed  # noqa: E402
-from fancyzones.display import list_monitors  # noqa: E402
-from fancyzones.engine import Engine  # noqa: E402
-from fancyzones.geometry import Rect, span_group  # noqa: E402
-from fancyzones.overlay import OverlaySet  # noqa: E402
-from fancyzones.xwin import XWin  # noqa: E402
+from fancypants._gi import Gtk  # noqa: E402
+from fancypants.config import Config  # noqa: E402
+from fancypants.defaults import seed  # noqa: E402
+from fancypants.display import list_monitors  # noqa: E402
+from fancypants.engine import Engine  # noqa: E402
+from fancypants.geometry import Rect, span_group  # noqa: E402
+from fancypants.overlay import OverlaySet  # noqa: E402
+from fancypants.xwin import XWin  # noqa: E402
 
 SHAPE_INPUT = 2          # X shape extension kind for the input region
 DIFF_THRESHOLD = 24      # summed channel change that counts as "changed"
@@ -134,7 +134,7 @@ def main() -> int:
     eng = Engine(cfg, xw, overlay)
     zones = eng.zones_px(mon)
     if not zones:
-        print(f"no layout assigned to {mon.name}; run: fancy-zones seed")
+        print(f"no layout assigned to {mon.name}; run: fancy-pants seed")
         return 2
     target = zones[len(zones) // 2]
     # Points that must stay untouched: the strip between display edge and work
@@ -144,7 +144,7 @@ def main() -> int:
     print(f"display   {mon.label}")
     print(f"probe zone {target.as_tuple()}")
 
-    tmp = tempfile.mkdtemp(prefix="fancyzones-check-")
+    tmp = tempfile.mkdtemp(prefix="fancypants-check-")
     pa, pb, pc = f"{tmp}/a.png", f"{tmp}/b.png", f"{tmp}/after.png"
     screenshot(pa)
     pump(0.4)
