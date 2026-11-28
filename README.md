@@ -135,7 +135,8 @@ python3 -m fancyzones status
   "version": 1,
   "settings": {
     "trigger": "shift", "gap": 8, "show_overlay_on_drag": true,
-    "zone_spanning": true, "span_tolerance_px": 26, "fill_cell_sized": true
+    "zone_spanning": true, "span_tolerance_px": 26,
+    "fill_cell_sized": true, "edge_gap": "full"
   },
   "layouts": {
     "Portrait · Sidebar + 3 rows": {
@@ -157,11 +158,18 @@ gets its own layout and rotating back restores the old one. `gap` separates
 neighbouring zones; `margin` insets everything from the display edge;
 `workarea_only` keeps zones clear of panels.
 
-Terminals are sized in character cells, so a zone height of 1052 gets floored to
-57 rows and leaves a strip of desktop above the panel. With `fill_cell_sized`
-(on) fancy-zones asks them for a height that is already a whole number of rows,
-so they fill the zone instead - capped so they never cover the panel or the zone
-below.
+`edge_gap` controls the frame of desktop around the whole grid. `"full"` (the
+default) makes it as thick as the seam between two zones, so the strip above the
+panel reads the same as the strip between windows; `"half"` insets the outer edge
+by half a gap instead, which is what FancyZones does.
+
+Terminals are sized in character cells, so a zone height of 1048 gets floored to
+a whole number of rows and cannot land on the zone edge. With `fill_cell_sized`
+(on) fancy-zones asks for the row count nearest the zone, which here overshoots
+into the frame by 6 px rather than falling 11 px short of it - a terminal is
+therefore ~2 px from the panel where other windows are 8 px. Set
+`fill_cell_sized: false` to prefer never coming closer than the frame, at the cost
+of a wider strip below those windows.
 
 ## Testing
 

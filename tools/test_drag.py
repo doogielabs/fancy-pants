@@ -236,11 +236,29 @@ def test_math(h: Harness, r: Results) -> None:
         g[1].x - g[0].right == 10,
         f"delta={g[1].x - g[0].right}",
     )
-    r.check(
-        "gap insets the outer edge by half",
-        g[0].x - mon.work.x == 5,
-        f"delta={g[0].x - mon.work.x}",
-    )
+    # The frame of desktop around the grid: "full" makes it the same thickness as
+    # the seam between zones, which is what reads as deliberate against a panel.
+    saved_edge = h.cfg.settings.edge_gap
+    try:
+        h.cfg.settings.edge_gap = "full"
+        full = h.engine.zones_px(mon, lay)
+        left = full[0].x - mon.work.x
+        right = mon.work.right - full[-1].right
+        below = mon.work.bottom - full[0].bottom
+        r.check("edge_gap full: outer frame matches the seam between zones",
+                left == 10 and right == 10 and below == 10,
+                f"left={left} right={right} bottom={below}, seam=10")
+
+        h.cfg.settings.edge_gap = "half"
+        half = h.engine.zones_px(mon, lay)
+        r.check("edge_gap half: outer frame is half the seam",
+                half[0].x - mon.work.x == 5, f"left={half[0].x - mon.work.x}")
+
+        r.check("seams between zones are unaffected by edge_gap",
+                full[1].x - full[0].right == 10 and half[1].x - half[0].right == 10,
+                f"full={full[1].x - full[0].right} half={half[1].x - half[0].right}")
+    finally:
+        h.cfg.settings.edge_gap = saved_edge
 
     lay.gap, lay.margin = 0, 40
     m = h.engine.zones_px(mon, lay)

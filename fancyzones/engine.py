@@ -109,7 +109,13 @@ class Engine:
         base = area or (monitor.work if layout.workarea_only else monitor.geom)
         gap = max(0, layout.gap)
         margin = max(0, layout.margin)
-        inner = base.inflate(-margin)
+        # Each zone is inset by half a gap below, which puts a whole gap between
+        # neighbours but only half a gap at the outer edge. "full" shrinks the
+        # area by the other half as well, so the frame of desktop around the grid
+        # reads the same thickness as the seam between two zones - most visible
+        # against the panel, where a thin edge looks like a missed snap.
+        edge = (gap + 1) // 2 if self.cfg.settings.edge_gap == "full" else 0
+        inner = base.inflate(-(margin + edge))
         rects: list[Rect] = []
         half = gap / 2.0
         for z in layout.zones:

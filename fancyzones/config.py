@@ -104,6 +104,10 @@ class Settings:
     #: Give cell-sized apps (terminals) a size they can adopt exactly, so they
     #: fill the zone instead of flooring to a row and leaving a strip of desktop.
     fill_cell_sized: bool = True
+    #: How much desktop is left between the outer zones and the display edge.
+    #: ``"half"`` insets by half a gap; ``"full"`` insets by a whole gap, so the
+    #: frame around the grid is as thick as the seam between two zones.
+    edge_gap: str = "full"
     #: Ignore windows whose WM_CLASS matches any of these (case-insensitive).
     excluded_classes: list[str] = field(
         default_factory=lambda: ["xd-desktop", "desktop_window", "plank"]
@@ -144,6 +148,7 @@ class Settings:
             "zone_spanning": self.zone_spanning,
             "span_tolerance_px": self.span_tolerance_px,
             "fill_cell_sized": self.fill_cell_sized,
+            "edge_gap": self.edge_gap,
             "excluded_classes": self.excluded_classes,
             "colors": self.colors,
             "hotkeys": self.hotkeys,
@@ -171,6 +176,8 @@ class Settings:
             s.span_tolerance_px = max(0, min(120, int(s.span_tolerance_px)))
         except (TypeError, ValueError):
             s.span_tolerance_px = 26
+        if s.edge_gap not in ("half", "full"):
+            s.edge_gap = "full"
         return s
 
 

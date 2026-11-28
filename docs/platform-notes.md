@@ -82,6 +82,17 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   Root coordinates are computed by walking parents and summing configure
   offsets (`XWin.rect_in_root`).
 * `_NET_FRAME_EXTENTS` can contain junk (negative values). Clamp it.
+* **Gap bookkeeping at the outer edge is a choice, not a fact.** Insetting every
+  zone by half a gap puts a whole gap between neighbours but only half a gap at
+  the display edge, so the strip above the panel looks thinner than the seam
+  between windows and reads like a missed snap. `settings.edge_gap` selects it:
+  `"full"` shrinks the layout area by the other half too (frame == seam),
+  `"half"` keeps FancyZones' behaviour. Measured here with gap 8: frame above the
+  panel 8px, seam 8px.
+* A cell-sized app cannot honour either exactly - see the `fill_cell_sized` note
+  under "Moving windows": with a 1048px zone a terminal can stop 11px short or
+  overshoot by 6px, so its frame is 19px or 2px. Pick whichever error you prefer;
+  there is no third option.
 
 ## Detecting a drag the WM owns
 
