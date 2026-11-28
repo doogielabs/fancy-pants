@@ -125,7 +125,8 @@ class Settings:
     margin: int = 0
     #: Pixels of pointer travel before a press counts as a drag.
     drag_threshold: int = 4
-    #: Drop a window on the line between two neighbours and it takes both.
+    #: Drop a window on the line between neighbours and it takes them all: two on
+    #: an edge, three or four where zones meet at a corner.
     zone_spanning: bool = True
     #: How close to that border (px) counts as "on the border".
     span_tolerance_px: int = 26

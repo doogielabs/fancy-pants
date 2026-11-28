@@ -655,8 +655,9 @@ def _status(args) -> int:
     if mode == "modifier" and s.swap_modifier == s.trigger:
         print("                warning: same key as the drag trigger,"
               " so every zone drop swaps")
-    print(f"span borders  {'yes' if s.zone_spanning else 'no'}"
-          f"{f', within {s.span_tolerance_px}px of the line' if s.zone_spanning else ''}")
+    span_note = (f", within {s.span_tolerance_px}px of a line or corner"
+                 if s.zone_spanning else "")
+    print(f"span borders  {'yes' if s.zone_spanning else 'no'}{span_note}")
     print(f"hotkeys       {'on' if s.enable_hotkeys else 'off'} "
           f"({s.hotkeys.get('zone_prefix')}1-{s.hotkeys.get('zone_prefix')}9)")
     prefix = str(s.hotkeys.get("zone_prefix", ""))

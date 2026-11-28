@@ -327,8 +327,8 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._check(grid, 2, "Draw a number in each zone", "show_zone_numbers")
         self._check(grid, 3, "Fade the zones you are not pointing at",
                     "dim_others")
-        self._check(grid, 4, "A drop on the line between two zones takes both",
-                    "zone_spanning")
+        self._check(grid, 4, "A drop on a line between zones takes them all"
+                            " - three or four at a corner", "zone_spanning")
         self._spin(grid, 5, "How close to that line counts (px)",
                    "span_tolerance_px", 0, 120)
         self._check(grid, 6,

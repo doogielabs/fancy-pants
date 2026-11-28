@@ -61,7 +61,7 @@ class Placement:
 
     @property
     def zone_index(self) -> int:
-        """The primary zone, or the left/top one of a spanning pair."""
+        """The primary zone, or the left/top one of a spanned group."""
         return self.zones[0] if self.zones else -1
 
 
@@ -70,7 +70,7 @@ class EngineState:
     dragging: bool = False
     monitor: Monitor | None = None
     zone: int | None = None
-    span: tuple[int, int] | None = None
+    span: tuple[int, ...] | None = None
     window: str = ""
 
 
@@ -244,11 +244,11 @@ class Engine:
         remember: bool = True,
         swap: bool | None = None,
     ) -> bool:
-        """Place a window into one zone, or into two merged by their border.
+        """Place a window into one zone, or into several merged by their borders.
 
         A span is not a special kind of placement afterwards: the window simply
-        fills the bounding box of the pair, and we remember both indices so the
-        occupant can be found (and swapped) from either one.
+        fills the bounding box of the group, and we remember every index in it so
+        the occupant can be found (and swapped) from any one of them.
         """
         zones = zones or self.zones_px(monitor)
         indices = tuple(sorted(set(indices)))

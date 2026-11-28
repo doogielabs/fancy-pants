@@ -141,12 +141,15 @@ fancy-zones set hotkeys.editor '<Super><Alt>z'    # dotted keys reach the dicts
 the launcher on your PATH. Values go through the same validation the daemon does
 on load, so an out-of-range number is clamped and reported rather than stored.)
 
-**Drop on the line between two zones and the window takes both.** While you hover
-within 26 px of a shared edge, both zones light up with a thick outline around the
-area you will get, so it is visible before you let go. It works for any pair that
-actually shares that edge - two columns, two rows, or a small tile beside a big
-one - which is how you get a wide window out of a fine grid without designing a
-second layout. Tune `settings.span_tolerance_px` (0 turns it off).
+**Drop on the line between zones and the window takes everything you are touching.**
+Within 26 px of a shared edge the zones on both sides light up, with a thick outline
+around the area you will get, so it is visible before you let go. Hover where three
+or four zones meet - a T or a cross - and all of them are taken, because the pointer
+is on more than one line at once. It works for any tiles that actually share an
+edge, so a wide window out of a fine grid needs no second layout; the block is
+always rectangular, and if it would cover a tile you did not touch, that tile is
+lit too - what glows is what you get. Tune `settings.span_tolerance_px` (0 turns it
+off).
 
 Defaults, all changeable in `~/.config/fancy-zones/config.json`:
 

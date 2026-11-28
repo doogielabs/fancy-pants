@@ -18,11 +18,12 @@ Scenarios:
     stack      dropping onto an occupied zone stacks instead of swapping
     cycle      raising the windows stacked in one zone (Super+Alt+[ ])
     span       dragging onto the line between zones fills both
+    junction   a corner where three or four zones meet fills all of them
     status     the daemon's shortcut report, including a real grab refusal
 
-`placement`, `math`, `stack`, `cycle` and `status` never touch the pointer.
-`keyboard` moves the focused window; `drag`, `swap` and `span` drive a real drag
-with XTEST and take over the mouse for a couple of seconds.
+`placement`, `math`, `stack`, `cycle`, `junction` and `status` never touch the
+pointer. `keyboard` moves the focused window; `drag`, `swap` and `span` drive a
+real drag with XTEST and take over the mouse for a couple of seconds.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from fancyzones.config import Config  # noqa: E402
 from fancyzones.defaults import seed  # noqa: E402
 from fancyzones.display import list_monitors  # noqa: E402
 from fancyzones.engine import Engine, Placement  # noqa: E402
-from fancyzones.geometry import Rect, ZoneFrac, bounding_box, span_pair  # noqa: E402
+from fancyzones.geometry import Rect, ZoneFrac, bounding_box, span_group  # noqa: E402
 from fancyzones.hotkeys import Hotkeys  # noqa: E402
 from fancyzones.overlay import OverlaySet  # noqa: E402
 from fancyzones.xwin import XWin  # noqa: E402
@@ -662,7 +663,7 @@ def _hex(xid: int | None) -> str:
 
 
 def test_span(h: Harness, r: Results) -> None:
-    print("span: dropping on the border between zones takes both")
+    print("span: dropping on a border takes every zone it touches")
     mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
     zones = h.engine.zones_px(mon)
     if len(zones) < 2:
@@ -670,24 +671,25 @@ def test_span(h: Harness, r: Results) -> None:
         return
 
     # Find a border to aim at, without assuming anything about the layout: step
-    # just inside each zone's right and bottom edge and ask what pairs up.
-    pair = None
+    # just inside each zone's right and bottom edge and ask what groups up. It may
+    # be two zones or more - the assertions below work either way.
+    group = None
     drop = None
     tol = h.cfg.settings.span_tolerance_px
     for i, z in enumerate(zones):
         for probe in ((z.right - 5, z.y + z.h // 2), (z.x + z.w // 2, z.bottom - 5)):
-            found = span_pair(zones, *probe, tolerance=tol)
+            found = span_group(zones, *probe, tolerance=tol)
             if found:
-                pair, drop = found, probe
+                group, drop = found, probe
                 break
-        if pair:
+        if group:
             break
-    if not pair:
+    if not group:
         r.fail("span", "no adjacent pair of zones found to test against")
         return
-    want = bounding_box([zones[pair[0]], zones[pair[1]]])
-    r.check("a shared border was found", True,
-            f"zones {pair[0] + 1}+{pair[1] + 1} -> {want.as_tuple()}")
+    want = bounding_box([zones[i] for i in group])
+    names = "+".join(str(i + 1) for i in group)
+    r.check("a shared border was found", True, f"zones {names} -> {want.as_tuple()}")
 
     start = Rect(mon.work.x + 150, mon.work.y + 150, 900, 600)
     xid = h.make_window(start, "fz-span-test")
@@ -702,7 +704,7 @@ def test_span(h: Harness, r: Results) -> None:
     watcher = h.engine.watcher
     watcher.trigger = "shift"
     watcher.allow_spanning = True
-    seen_span: tuple[int, int] | None = None
+    seen_span: tuple[int, ...] | None = None
 
     def watch_update(drag):
         nonlocal seen_span
@@ -727,9 +729,11 @@ def test_span(h: Harness, r: Results) -> None:
         time.sleep(STEP_DELAY_S)
 
     live = watcher.drag
-    r.check("the drag reported the spanning pair",
-            live is not None and live.span == pair,
-            f"span={live.span if live else None} want={pair}")
+    r.check("the drag reported the spanning group",
+            live is not None and live.span == group,
+            f"span={live.span if live else None} want={group}")
+    r.check("and the overlay was told while the button was still down",
+            bool(seen_span), f"seen={seen_span}")
     h.release()
     h.key(XK.XK_Shift_L, False)
     while h.xw.pending():
@@ -739,13 +743,13 @@ def test_span(h: Harness, r: Results) -> None:
 
     got = h.rect_of(xid)
     r.check(
-        "window covers both zones",
+        f"window covers all {len(group)} zones",
         h.matches(got, want),
         f"got={got and got.as_tuple()} want={want.as_tuple()}",
     )
     place = h.engine.placements.get(xid)
-    r.check("placement remembers both zones",
-            place is not None and place.zones == tuple(sorted(pair)),
+    r.check("placement remembers every zone it spanned",
+            place is not None and place.zones == tuple(sorted(group)),
             f"zones={place.zones if place else None}")
     watcher.on_update = h.engine._on_drag_update
     h.destroy_windows()
@@ -865,7 +869,7 @@ def test_placement(h: Harness, r: Results) -> None:
     zones = h.engine.zones_px(mon)
     pair = None
     for i, z in enumerate(zones):
-        found = span_pair(zones, z.right - 5, int(z.cy),
+        found = span_group(zones, z.right - 5, int(z.cy),
                           tolerance=h.cfg.settings.span_tolerance_px)
         if found:
             pair = found
@@ -1021,6 +1025,97 @@ def test_status(h: Harness, r: Results) -> None:
         other.close()
 
 
+def _reaches(z: Rect, x: int, y: int, reach: int) -> bool:
+    """Does this zone come within ``reach`` pixels of the point?"""
+    return (z.x - reach <= x <= z.right + reach
+            and z.y - reach <= y <= z.bottom + reach)
+
+
+def _crossings(zones: list[Rect], tol: int) -> list[tuple[int, int, tuple[int, ...]]]:
+    """Points where three or more zones gather, found from their own edges.
+
+    Probing every corner of every zone rather than inventing coordinates: the
+    layouts are whatever the user drew, and a crossing is defined by the tiles,
+    not by a grid.
+    """
+    xs = sorted({z.x for z in zones} | {z.right for z in zones})
+    ys = sorted({z.y for z in zones} | {z.bottom for z in zones})
+    out = []
+    for x in xs:
+        for y in ys:
+            group = span_group(zones, x, y, tolerance=tol)
+            if group and len(group) >= 3:
+                out.append((x, y, group))
+    return out
+
+
+def test_junction(h: Harness, r: Results) -> None:
+    """A corner where three or four zones meet takes all of them.
+
+    Pointer-free: it asks the geometry what a drop at each crossing would fill,
+    then places a throwaway window there and measures. Running it on every display
+    matters - the layouts are hand-drawn, so one display has crosses, another T
+    junctions and another none at all.
+    """
+    print("junction: a corner takes every zone gathered there")
+    tol = h.cfg.settings.span_tolerance_px
+    for mon in h.monitors:
+        zones = h.engine.zones_px(mon)
+        crossings = _crossings(zones, tol)
+        if not crossings:
+            r.skip(f"{mon.name}: a corner takes more than two zones",
+                   "its layout has no point where three zones meet")
+            continue
+        x, y, group = crossings[0]
+        names = "+".join(str(i + 1) for i in group)
+        r.check(f"{mon.name}: a corner takes more than two zones",
+                len(group) >= 3, f"{len(group)} zones ({x},{y}): {names}")
+
+        # A zone belongs in the group only if it reaches the corner, or if it sits
+        # inside the block the others make (the drop fills the bounding box, so it
+        # is covered either way). Anything else was swept in by accident.
+        stray = []
+        for i in group:
+            if _reaches(zones[i], x, y, tol):
+                continue
+            z = zones[i]
+            box = bounding_box([zones[j] for j in group if j != i])
+            if not (box.x <= z.x and z.right <= box.right
+                    and box.y <= z.y and z.bottom <= box.bottom):
+                stray.append(i + 1)
+        r.check(f"{mon.name}: nothing far from the corner is taken",
+                not stray, f"stray zones {stray}")
+
+        missed = [i + 1 for i, z in enumerate(zones)
+                  if i not in group and _reaches(z, x, y, 2)]
+        r.check(f"{mon.name}: nothing touching the corner is left out",
+                not missed, f"missed zones {missed}")
+
+        want = bounding_box([zones[i] for i in group])
+        xid = h.make_window(Rect(mon.work.x + 140, mon.work.y + 140, 800, 500),
+                            "fz-junction")
+        h.settle(0.25)
+        ok = h.engine.snap_zones(xid, mon, tuple(group))
+        got = h.rect_of(xid)
+        r.check(f"{mon.name}: the window fills the whole corner block",
+                ok and h.matches(got, want),
+                f"got={got and got.as_tuple()} want={want.as_tuple()}")
+        h.destroy_windows()
+
+        # Ordinary spanning must survive the new rule: away from a crossing, a
+        # drop on a line still takes exactly two.
+        widest = 0
+        for z in zones:
+            for probe in ((z.right - 5, int(z.cy)), (int(z.cx), z.bottom - 5)):
+                if any(max(abs(cx - probe[0]), abs(cy - probe[1])) <= tol
+                       for cx, cy, _g in crossings):
+                    continue
+                got_group = span_group(zones, *probe, tolerance=tol) or ()
+                widest = max(widest, len(got_group))
+        r.check(f"{mon.name}: a line away from a corner still takes two",
+                widest <= 2, f"largest mid-edge group {widest}")
+
+
 SCENARIOS = {
     "math": test_math,
     "placement": test_placement,
@@ -1030,6 +1125,7 @@ SCENARIOS = {
     "stack": test_stack,
     "cycle": test_cycle,
     "span": test_span,
+    "junction": test_junction,
     "status": test_status,
 }
 

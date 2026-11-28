@@ -71,7 +71,7 @@ class ZoneOverlay(Gtk.Window):
 
         self.zones: list[Rect] = []
         self.highlight: int | None = None
-        self.span: tuple[int, int] | None = None
+        self.span: tuple[int, ...] | None = None
         self.window_title_hint = ""
 
         self.set_decorated(False)
@@ -154,7 +154,7 @@ class ZoneOverlay(Gtk.Window):
 
     # ------------------------------------------------------------------ state
     def present_zones(self, zones: list[Rect], highlight: int | None,
-                      label: str = "", span: tuple[int, int] | None = None,
+                      label: str = "", span: tuple[int, ...] | None = None,
                       swap: bool = False) -> None:
         self.zones = zones
         self.highlight = highlight
@@ -196,7 +196,7 @@ class ZoneOverlay(Gtk.Window):
         cr.set_source_rgba(fill[0], fill[1], fill[2], float(c.get("backdrop_alpha", 0.18)))
         cr.paint()
 
-        # Something is targeted when a zone or a spanning pair is lit.
+        # Something is targeted when a zone or a spanned group is lit.
         focused = self.highlight is not None or self.span is not None
 
         for i, z in enumerate(self.zones):
@@ -280,7 +280,12 @@ class ZoneOverlay(Gtk.Window):
         PangoCairo.show_layout(cr, layout)
 
     def _draw_span_outline(self, cr, g: Rect) -> None:
-        """Outline the merged area so 'this drop takes both zones' is obvious."""
+        """Outline the merged area so 'this drop takes all of these' is obvious.
+
+        The outline goes around the bounding box rather than around each tile,
+        because the bounding box is exactly what the engine places against - three
+        or four tiles included.
+        """
         picked = [self.zones[i] for i in self.span if 0 <= i < len(self.zones)]
         if len(picked) < 2:
             return
@@ -367,7 +372,7 @@ class OverlaySet:
         return ov
 
     def show(self, monitor: Monitor, zones: list[Rect], highlight: int | None,
-             label: str = "", span: tuple[int, int] | None = None,
+             label: str = "", span: tuple[int, ...] | None = None,
              swap: bool = False) -> None:
         if self.active_key and self.active_key != monitor.key:
             self.hide_all()

@@ -27,7 +27,7 @@ from typing import Callable
 from Xlib import X
 
 from .display import Monitor, monitor_at
-from .geometry import Rect, rect_containing, span_pair
+from .geometry import Rect, rect_containing, span_group
 from .xwin import WindowInfo, XWin, modifier_mask_for
 
 #: How stale a frame-move event may be and still count as "user is dragging".
@@ -50,7 +50,7 @@ class Drag:
     pointer: tuple[int, int]
     highlight: int | None = None
     #: Two zone indices when the pointer sits on the border between them.
-    span: tuple[int, int] | None = None
+    span: tuple[int, ...] | None = None
     #: Modifier mask from the last tick. The WM owns the pointer for the whole
     #: drag, so the ButtonRelease never reaches us; whatever was held at the last
     #: motion is what the drop is judged on - stack, or swap with the occupant.
@@ -63,7 +63,7 @@ class Drag:
 
     @property
     def target_zones(self) -> tuple[int, ...]:
-        """Which zones the drop should fill: one, or two when spanning."""
+        """Which zones the drop should fill: one, or several when spanning."""
         if self.span is not None:
             return self.span
         return (self.highlight,) if self.highlight is not None else ()
@@ -153,7 +153,8 @@ class DragWatcher:
         if not button_down:
             zone = drag.highlight
             if zone is None and drag.span is not None:
-                # Released exactly on the line, inside the gap between zones.
+                # Released on the line, or dead centre in a crossing, where the
+                # pointer is in the gap and inside no zone at all.
                 zone = drag.span[0]
             self.drag = None
             if self.on_end:
@@ -210,7 +211,7 @@ class DragWatcher:
                 drag.monitor, drag.zones = mon, zones
         drag.highlight = rect_containing(drag.zones, px, py)
         drag.span = (
-            span_pair(drag.zones, px, py, self.span_px)
+            span_group(drag.zones, px, py, self.span_px)
             if self.allow_spanning else None
         )
         if self.on_update:

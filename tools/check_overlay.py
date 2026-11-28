@@ -7,6 +7,11 @@ the accent colour, and pixels outside every zone did not change at all. Two
 baselines are taken first so live content (video, clocks, terminal output) is
 excluded from the comparison.
 
+Three things have to reach the screen, and each is checked the same way: a
+highlighted zone (what a drop will fill), the swap badge (the only warning that a
+window you are *not* holding is about to move), and every tile gathered at a
+corner when a drop spans three or four of them.
+
 Caveat worth knowing: on Cinnamon, ``gnome-screenshot`` falls back to grabbing
 the root window because Cinnamon does not implement GNOME Shell's screenshot
 D-Bus API, so ordinary application windows are missing from the capture. That
@@ -40,7 +45,7 @@ from fancyzones.config import Config  # noqa: E402
 from fancyzones.defaults import seed  # noqa: E402
 from fancyzones.display import list_monitors  # noqa: E402
 from fancyzones.engine import Engine  # noqa: E402
-from fancyzones.geometry import Rect  # noqa: E402
+from fancyzones.geometry import Rect, span_group  # noqa: E402
 from fancyzones.overlay import OverlaySet  # noqa: E402
 from fancyzones.xwin import XWin  # noqa: E402
 
@@ -119,9 +124,11 @@ def main() -> int:
         (m for m in monitors if m.primary), monitors[0]
     )
 
-    # Bright opaque probe zone on an otherwise invisible overlay.
+    # Bright opaque probe on an otherwise invisible overlay, and only for zones
+    # that are *targeted* (highlighted or spanned): everything else stays nearly
+    # clear, so a pixel that changed means the overlay lit that tile.
     probe = dict(cfg.settings.colors)
-    probe.update({"backdrop_alpha": 0.0, "fill_alpha": 0.85,
+    probe.update({"backdrop_alpha": 0.0, "fill_alpha": 0.06,
                   "active_fill_alpha": 0.85, "accent": "#26f7d6"})
     overlay = OverlaySet(probe, show_numbers=False, dim_others=False, xwin=xw)
     eng = Engine(cfg, xw, overlay)
@@ -210,6 +217,46 @@ def main() -> int:
     else:
         print(f"FAIL  swap hint not visible                        ({detail})")
         ok = False
+
+    # A corner where several zones meet has to light every one of them: the drop
+    # fills the whole block, so a tile that stayed dark would be a surprise after
+    # the button was already released.
+    tol = cfg.settings.span_tolerance_px
+    group = None
+    for z in zones:
+        for corner in ((z.right, z.bottom), (z.x, z.y),
+                       (z.right, z.y), (z.x, z.bottom)):
+            found = span_group(zones, *corner, tolerance=tol)
+            if found and len(found) >= 3:
+                group = found
+                break
+        if group:
+            break
+    if not group:
+        print(f"SKIP  {mon.name} has no corner where three or more zones meet")
+    else:
+        pe = f"{tmp}/span.png"
+        overlay.show(mon, zones, None, "", span=group)
+        pump(0.9)
+        screenshot(pe)
+        overlay.hide_all()
+        pump(0.3)
+        e = Image.open(pe).convert("RGB")
+        dark = []
+        for i in group:
+            z = zones[i]
+            inner = Rect(z.x + 24, z.y + 24, max(1, z.w - 48), max(1, z.h - 48))
+            ratio, _n = changed_ratio(a, b, e, sample_points(inner, step=16))
+            if ratio < 0.5:
+                dark.append(f"zone {i + 1} only {ratio:.0%}")
+        names = "+".join(str(i + 1) for i in group)
+        if dark:
+            print(f"FAIL  part of the crossing was not painted         "
+                  f"({'; '.join(dark)})")
+            ok = False
+        else:
+            print(f"PASS  every zone gathered at a corner is lit       "
+                  f"(zones {names}, all {len(group)} painted)")
 
     overlay.destroy()
     print("\n" + ("OK" if ok else "problems found"))

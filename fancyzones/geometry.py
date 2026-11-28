@@ -204,29 +204,140 @@ def _closest_border(coords, p_perp: int, p_along: int,
     return best
 
 
-def span_pair(zones: list[Rect], px: int, py: int, tolerance: int = 26,
-              overlap_frac: float = 0.25) -> tuple[int, int] | None:
-    """The two zones whose shared border the pointer is sitting on.
+def _shared_borders(coords, tolerance: int, overlap_frac: float,
+                    near: "int | None" = None) -> list[tuple[float, int, int]]:
+    """Every interior border between two neighbours, as ``(position, lo, hi)``.
 
-    FancyZones has no equivalent - Windows only tiles whole zones. Here,
-    hovering *on* the line between two neighbours means "give me both", which
-    turns a fine grid into a wide column without designing a second layout.
+    ``coords`` is the same per-zone tuple :func:`_closest_border` takes. Unlike
+    that function this one ignores where along the border the pointer is: it
+    describes the layout's line work, which is what crossings are found from.
+
+    ``near`` drops borders further than ``tolerance`` from that perpendicular
+    coordinate. No crossing can use them - a crossing has to be within tolerance
+    of both lines - and on a layout with many zones it is most of the work.
+    """
+    out: list[tuple[float, int, int]] = []
+    n = len(coords)
+    for i in range(n):
+        for j in range(i + 1, n):
+            for first, second in ((i, j), (j, i)):
+                s_a, e_a, a_lo, a_hi = coords[first]
+                s_b, e_b, b_lo, b_hi = coords[second]
+                if not (-2 <= s_b - e_a <= max(2, tolerance)):
+                    continue
+                overlap = min(a_hi, b_hi) - max(a_lo, b_lo)
+                shortest = min(a_hi - a_lo, b_hi - b_lo)
+                if overlap < max(24, overlap_frac * shortest):
+                    continue
+                position = (e_a + s_b) / 2.0
+                if near is not None and abs(position - near) > tolerance:
+                    continue
+                out.append((position, max(a_lo, b_lo), min(a_hi, b_hi)))
+    return out
+
+
+def _meets(zones: list[Rect], x: float, y: float, reach: int) -> tuple[int, ...]:
+    """Indices of the zones that reach the point ``(x, y)``.
+
+    ``reach`` has to be more than zero because neighbouring zones never touch: a
+    gap separates them and the crossing sits in the middle of it. Half the
+    tolerance is enough for any gap the pair rule accepts, and small enough that
+    a zone two tiles away stays out.
+    """
+    return tuple(i for i, z in enumerate(zones)
+                 if z.x - reach <= x <= z.right + reach
+                 and z.y - reach <= y <= z.bottom + reach)
+
+
+def _covering(zones: list[Rect], group: set[int]) -> tuple[int, ...]:
+    """Grow a group until its bounding box swallows nothing new.
+
+    A drop fills the bounding box of the selected zones, so a tile that lies
+    inside that box is covered whether or not the pointer reached it. Adding those
+    tiles keeps the overlay honest: what is lit is what you get. A pinwheel layout
+    is enough to produce this - three zones meeting at a corner whose box covers a
+    fourth that does not touch the corner at all.
+    """
+    while True:
+        box = bounding_box([zones[i] for i in sorted(group)])
+        extra = {i for i, z in enumerate(zones)
+                 if i not in group
+                 and box.x <= z.x and z.right <= box.right
+                 and box.y <= z.y and z.bottom <= box.bottom}
+        if not extra:
+            return tuple(sorted(group))
+        group |= extra
+
+
+def _junction(zones: list[Rect], vertical, horizontal, px: int, py: int,
+              tolerance: int, overlap_frac: float) -> tuple[int, ...] | None:
+    """Every zone gathered at the crossing nearest the pointer, if there is one.
+
+    Where three or four zones meet, the pointer is on a vertical *and* a
+    horizontal border at once, and the drop should take the whole gathering. The
+    crossings are taken from the layout's own line work rather than from the two
+    borders nearest the pointer, for two reasons: at a cross those two borders
+    share only one zone, so picking one neighbour each way would give three of the
+    four and depend on which side of centre the pointer happens to be on; and
+    exactly at the crossing the pointer is inside neither border's overlap band -
+    it is in the gap where the two lines end - so neither test fires there at all.
+    """
+    v_lines = _shared_borders(vertical, tolerance, overlap_frac, near=px)
+    h_lines = _shared_borders(horizontal, tolerance, overlap_frac, near=py)
+    if not v_lines or not h_lines:
+        return None
+    reach = max(4, tolerance // 2)
+    best: tuple[int, int] | None = None
+    for vx, v_lo, v_hi in v_lines:
+        for hy, h_lo, h_hi in h_lines:
+            # The lines must genuinely cross, allowing again for the gap.
+            if not (v_lo - reach <= hy <= v_hi + reach):
+                continue
+            if not (h_lo - reach <= vx <= h_hi + reach):
+                continue
+            group = _meets(zones, vx, hy, reach)
+            if len(group) < 3:
+                continue
+            # Nearest crossing wins; at the same distance, the bigger gathering.
+            key = (max(abs(vx - px), abs(hy - py)), -len(group))
+            if best is None or key < best[0]:
+                best = (key, group)
+    if best is None:
+        return None
+    return _covering(zones, set(best[1]))
+
+
+def span_group(zones: list[Rect], px: int, py: int, tolerance: int = 26,
+               overlap_frac: float = 0.25) -> tuple[int, ...] | None:
+    """The zones whose borders the pointer is sitting on - two, three or four.
+
+    FancyZones has no equivalent - Windows only tiles whole zones. Here, hovering
+    *on* the line between neighbours means "give me both", which turns a fine grid
+    into a wide column without designing a second layout. Hovering where three or
+    four zones meet takes all of them for the same reason: the pointer is on more
+    than one line, so the drop takes everything gathered there.
 
     A pair qualifies when it is genuinely adjacent (their edges are within
     ``tolerance`` of each other), the pointer is inside one of them and within
     ``tolerance`` of the border between them, and they share a meaningful length
     of that edge. The nearest border wins, so crossing a line flips cleanly from
-    one zone to the merged pair.
+    one zone to the merged group.
     """
     if len(zones) < 2 or tolerance <= 0:
         return None
+    vertical = [(r.x, r.right, r.y, r.bottom) for r in zones]     # | borders
+    horizontal = [(r.y, r.bottom, r.x, r.right) for r in zones]   # - borders
+
+    junction = _junction(zones, vertical, horizontal, px, py, tolerance,
+                         overlap_frac)
+    if junction is not None:
+        return junction
+
     # The pointer has to be *at* the border, which includes the narrow gap
     # between two zones - releasing inside it should still span.
     slop = max(2, tolerance // 4)
     if not any(z.contains(px, py, slop=slop) for z in zones):
         return None
-    vertical = [(r.x, r.right, r.y, r.bottom) for r in zones]     # | borders
-    horizontal = [(r.y, r.bottom, r.x, r.right) for r in zones]   # - borders
     candidates = [
         c for c in (
             _closest_border(vertical, px, py, tolerance, overlap_frac),

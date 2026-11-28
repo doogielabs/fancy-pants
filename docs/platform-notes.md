@@ -138,6 +138,22 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
   under "Moving windows": with a 1048px zone a terminal can stop 11px short or
   overshoot by 6px, so its frame is 19px or 2px. Pick whichever error you prefer;
   there is no third option.
+* **A crossing is not "the two nearest borders".** Taking every zone at a point where
+  three or four meet looks like a two-line problem, but the border nearest the pointer
+  on each axis shares only *one* zone at a cross: that rule hands back three of the
+  four, and which three depends on which side of centre you came from. Worse, exactly
+  at the crossing the pointer is inside *neither* border's overlap band - it sits in
+  the gap where both lines end - so neither test fires there at all. Take crossings
+  from the layout's own line work (`_shared_borders`) and gather the zones that reach
+  each one.
+* Neighbouring zones never touch: a gap separates them and the crossing sits in the
+  middle of it, so "reaches this point" needs a reach of about half a gap rather than
+  zero. Half the span tolerance covers any gap the pair rule accepts, and stays small
+  enough that a zone two tiles away is not swept in.
+* A drop fills the **bounding box** of the selected zones, so a tile inside that box
+  is covered even when it touches nothing at the crossing - a pinwheel layout does
+  exactly this. Grow the group to include such tiles, otherwise the overlay promises
+  less than the window delivers.
 
 ## Detecting a drag the WM owns
 
