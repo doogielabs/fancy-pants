@@ -106,12 +106,22 @@ the compositor again). Verified on Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3
 * `_NET_CLIENT_LIST_STACKING` (what `XWin.client_list()` reads) is bottom-to-top,
   and it does update when a window is activated correctly - zone cycling walks
   that order, so it relies on both halves of the note above.
-* **Window ids are recycled; WM frames are not.** A placement remembered for a
-  closed window can be picked up by an unrelated client within milliseconds, long
-  before the maintenance sweep notices, and then that window's first snap would
-  "undo" to a dead window's geometry or it would be mistaken for a zone occupant.
-  `Placement.frame` records the frame we placed it in, and `_placement_of()`
-  drops the memory when the frame no longer matches.
+* **Window ids are recycled, and so are WM frames - they can come back as a pair.**
+  A placement remembered for a closed window can be picked up by an unrelated client
+  within milliseconds, long before the maintenance sweep notices, and then that window's
+  first snap would "undo" to a dead window's geometry or it would be mistaken for a zone
+  occupant. `Placement.frame` records the frame we placed it in, and `_placement_of()`
+  drops the memory when the frame no longer matches - which was believed to be proof,
+  because a frame dies with its client. It is not proof: Muffin frees frame windows into
+  the same X id pool, and the drag suite measured a new test window inheriting **both**
+  the client id and the frame id of a window destroyed earlier in the same run, so undo
+  restored a geometry that window had never had (`(2240,1405,700,500)` for one created
+  at `(2280,1445,900,600)`). Two matching ids are a coincidence; a window sitting
+  somewhere else is evidence. So a carried-forward "before the snap" geometry, and a
+  swap destination taken from a record, additionally require that the window still covers
+  most of where that record says we left it - `Placement.where_we_left_it()`, with the
+  overlap fraction rather than equality because a WM rounding a terminal to its cell
+  leaves it a few pixels off and that is not "the user moved it".
 
 ## Geometry
 
@@ -430,3 +440,16 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   and `query_pointer().child` / `event.window` are `Window` objects, not ints.
 * `pkill -f fancypants` kills the shell running it, because the pattern matches
   the shell's own command line. Use a bracketed pattern or kill by PID.
+* **A scripted titlebar drag sometimes never ends.** XTEST warps and a button press
+  look like a gesture to Muffin, but the WM's grab means detection infers the drag from
+  configure traffic, and a full drag can produce only two or four events in 900 ms.
+  `test_swap_by_drag` intermittently reaches no drop at all - the window is left where
+  the pointer stopped, which reads as "swapping is broken" when the gesture never
+  finished. It is therefore run by name, not in the default set, and the swap contract
+  is tested separately by asking `snap_zones(swap=True)` directly: no pointer, no
+  timing, no excuse.
+* **Two watchers on one desktop fight, and the other one wins.** A daemon started at
+  login applies *its* settings to real windows while a test scenario drags the same
+  windows under *its* settings. If a scenario's expectations involve drops, stop the
+  daemon first (`fancy-pants stop`) - or accept that whichever process moved the window
+  last is the one whose rules you just measured.

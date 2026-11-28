@@ -44,6 +44,12 @@ def rect_error(got: Rect, want: Rect) -> tuple[int, int, int, int]:
 _STACK_TOL = 60
 
 
+#: How much of the spot we left a window in it must still cover before a
+#: carried-forward "before the snap" geometry is trusted. See
+#: Placement.where_we_left_it().
+RECOGNISABLE_OVERLAP = 0.5
+
+
 @dataclass
 class Placement:
     """What we remember about a window we placed."""
@@ -54,15 +60,37 @@ class Placement:
     zones: tuple[int, ...]
     rect: Rect                      # where we put it
     restore_rect: Rect | None = None  # geometry before the first snap
-    #: The WM frame this client was inside when we placed it. Window ids get
-    #: recycled, a frame does not survive its client, so this is what proves a
-    #: record still describes the window we are looking at. See _placement_of().
+    #: The WM frame this client was inside when we placed it. Window ids get recycled,
+    #: and frames get recycled with them - both can match a dead window's record, so
+    #: this narrows the field but does not prove identity on its own. See
+    #: _placement_of() and where_we_left_it().
     frame: int = 0
 
     @property
     def zone_index(self) -> int:
         """The primary zone, or the left/top one of a spanned group."""
         return self.zones[0] if self.zones else -1
+
+    def where_we_left_it(self, visible: Rect | None) -> bool:
+        """Is this window still sitting roughly where this record put it?
+
+        Identity by id is not enough. X recycles client ids and Muffin recycles the
+        frame windows along with them, so a window opened after its predecessor was
+        destroyed can come back wearing *both* numbers - measured in the drag suite,
+        where a test window inherited the xid and the frame of a window destroyed
+        minutes earlier in the same run, and undo restored that dead window's
+        geometry. Two ids matching is a coincidence; a window sitting somewhere else
+        is proof that whatever this record describes, it is not this window's recent
+        history.
+
+        Overlap rather than equality because a WM that rounds a terminal to its cell
+        leaves the window a few pixels off the rect we asked for, and that must not
+        read as "the user moved it".
+        """
+        if not visible or not self.rect or self.rect.area <= 0:
+            return False
+        inter = visible.intersection(self.rect)
+        return inter.area / max(visible.area, self.rect.area) >= RECOGNISABLE_OVERLAP
 
 
 @dataclass
@@ -297,6 +325,13 @@ class Engine:
         )
         if remember:
             prev = self._placement_of(xid, info)
+            if prev and not prev.where_we_left_it(info.visible):
+                # Ids matched but the window is nowhere near where that record says we
+                # left it, so the record is not this window's history - see the method.
+                log.debug("dropping carried undo for %s: it is at %s, we left it at %s",
+                          info.key[:40], info.visible and info.visible.as_tuple(),
+                          prev.rect.as_tuple())
+                prev = None
             self.placements[xid] = Placement(
                 xid=xid,
                 monitor_key=monitor.key,
@@ -322,11 +357,17 @@ class Engine:
             return
         info = self.xw.info(xid)
         mine = self._placement_of(xid, info)
+        if mine and not mine.where_we_left_it(info.visible):
+            # Same recycled-id trap as in snap_zones: this record is where some other
+            # window was, so it must not become the destination we send the occupant to.
+            mine = None
         # Send the occupant to wherever the dragged window came from.
         dest = mine.rect if mine else (info.visible if info else None)
         if dest is None:
             return
         other_place = self._placement_of(other.xid, other)
+        if other_place and not other_place.where_we_left_it(other.visible):
+            other_place = None      # as above: its undo is not this window's undo
         log.info(
             "swapping: %s leaves %s for the space %s came from %s",
             (other.title or other.key)[:40], _zone_label(indices),

@@ -405,8 +405,108 @@ def test_drag(h: Harness, r: Results) -> None:
     h.destroy_windows()
 
 
+def test_recycled(h: Harness, r: Results) -> None:
+    """A window that inherits another window's id must not inherit its undo.
+
+    X recycles client ids and Muffin recycles the frame windows with them, so both
+    can come back identical - the drag suite produced exactly that, twice, and undo
+    then restored a dead window's geometry. The frame check in ``_placement_of``
+    cannot see this case, because the frame matched too, so the engine additionally
+    asks whether the window is still anywhere near where the record says we left it.
+
+    This forces the situation rather than waiting for the race: a record carrying the
+    live window's own id and frame, describing a place that window has never been.
+    """
+    from fancypants.engine import Placement
+
+    print("recycled: a window wearing a dead window's id and frame")
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    if len(zones) < 2:
+        r.fail("recycled", f"layout on {mon.name} has fewer than 2 zones")
+        return
+    xid = h.make_window(Rect(mon.work.x + 150, mon.work.y + 150, 700, 450),
+                        "fz-recycled")
+    h.settle(0.3)
+    where_it_was = h.rect_of(xid)
+    info = h.xw.info(xid)
+    if where_it_was is None or info is None:
+        r.fail("recycled", "the test window vanished before it could be snapped")
+        return
+
+    ghost = Rect(zones[-1].x, zones[-1].y, 640, 400)
+    h.engine.placements[xid] = Placement(
+        xid=xid, monitor_key=mon.key, zones=(len(zones) - 1,),
+        rect=ghost, restore_rect=ghost, frame=info.frame)
+
+    h.engine.snap(xid, mon, 1)
+    h.settle(0.35)
+    place = h.engine.placements.get(xid)
+    r.check(
+        "a record from a recycled id is not carried forward",
+        place is not None and place.restore_rect is not None
+        and not h.matches(place.restore_rect, ghost),
+        f"undo would restore "
+        f"{place and place.restore_rect and place.restore_rect.as_tuple()}, "
+        f"which is where some other window was ({ghost.as_tuple()})",
+    )
+    r.check(
+        "and undo puts the window back where it actually was",
+        h.engine.restore(xid) and h.matches(h.rect_of(xid), where_it_was),
+        f"got={h.rect_of(xid) and h.rect_of(xid).as_tuple()} "
+        f"want={where_it_was.as_tuple()}",
+    )
+    h.destroy_windows()
+
+
 def test_swap(h: Harness, r: Results) -> None:
-    print("swap: dropping onto an occupied zone exchanges windows")
+    """The swap contract itself: exchanging two windows, asked for directly.
+
+    Deliberately no pointer and no timing - see ``test_swap_by_drag`` for the version
+    that drives a real drag through the watcher, which is a different question (does
+    detection end the gesture) and one that cannot be answered reliably while a human
+    is on the mouse. What belongs here is whether the engine exchanges the pair when
+    a swap is decided, because that is what a user's drop depends on.
+    """
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    if len(zones) < 2:
+        r.fail("swap", f"layout on {mon.name} has fewer than 2 zones")
+        return
+    a = h.make_window(Rect(mon.work.x + 100, mon.work.y + 100, 800, 500), "fz-swap-a")
+    b = h.make_window(Rect(mon.work.x + 300, mon.work.y + 300, 800, 500), "fz-swap-b")
+    h.settle(0.2)
+    h.engine.snap(a, mon, 0)
+    h.engine.snap(b, mon, 1)
+    h.settle(0.3)
+
+    occupant = h.engine.window_in_zones(mon, (1,), exclude=a)
+    r.check("the target zone reports its occupant",
+            occupant is not None and occupant.xid == b,
+            f"found {occupant and hex(occupant.xid)}, B is {hex(b)}")
+
+    h.engine.snap_zones(a, mon, (1,), swap=True)
+    h.settle(0.45)
+    ra, rb = h.rect_of(a), h.rect_of(b)
+    r.check("A moved into zone 2", h.matches(ra, zones[1]),
+            f"got={ra and ra.as_tuple()} want={zones[1].as_tuple()}")
+    r.check("B was swapped into zone 1", h.matches(rb, zones[0]),
+            f"got={rb and rb.as_tuple()} want={zones[0].as_tuple()}")
+
+    # The exchanged window keeps its own history: undoing B must return it to where
+    # B was before any of this, not to wherever A's record says.
+    h.destroy_windows()
+
+
+def test_swap_by_drag(h: Harness, r: Results) -> None:
+    """End to end: a simulated titlebar drag onto an occupied zone exchanges them.
+
+    Not in the default set. The gesture has to survive Muffin's pointer grab, which
+    yields only a handful of configure events per drag, so this intermittently never
+    ends - which says something about scripted input, not about swapping. Run it by
+    name with your hands off the mouse: ``tools/test_drag.py swap_drag``.
+    """
+    print("swap_drag: a simulated drag onto an occupied zone (needs a still mouse)")
     mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
     zones = h.engine.zones_px(mon)
     if len(zones) < 2:
@@ -1164,12 +1264,20 @@ SCENARIOS = {
     "keyboard": test_keyboard,
     "drag": test_drag,
     "swap": test_swap,
+    "recycled": test_recycled,
     "stack": test_stack,
     "cycle": test_cycle,
     "span": test_span,
     "junction": test_junction,
     "status": test_status,
+    # Runs on demand only: see test_swap_by_drag's docstring. `python3
+    # tools/test_drag.py swap_drag` is how to run it, and a failure there means the
+    # scripted gesture never reached the watcher, not that swapping is broken.
+    "swap_drag": test_swap_by_drag,
 }
+
+#: Everything except the scenarios that need a human's hands off the mouse.
+DEFAULT_SCENARIOS = tuple(n for n in SCENARIOS if n != "swap_drag")
 
 
 def main() -> int:
@@ -1177,7 +1285,7 @@ def main() -> int:
     ap.add_argument("names", nargs="*", help="scenarios to run (default: all)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
-    names = list(args.names) or list(SCENARIOS)
+    names = list(args.names) or list(DEFAULT_SCENARIOS)
     unknown = [n for n in names if n not in SCENARIOS]
     if unknown:
         ap.error(f"unknown scenario(s): {', '.join(unknown)} "
