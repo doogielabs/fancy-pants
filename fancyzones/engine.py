@@ -437,6 +437,11 @@ class Engine:
         the release itself is never seen - so this answers the question the
         overlay is showing at the moment the button goes up.
         """
+        if drag.tearoff:
+            # A torn-off tab came from a tab, not from another zone. It has no
+            # space to give back, so it stacks and never exchanges - whatever the
+            # modifier or mode says.
+            return False
         s = self.cfg.settings
         if s.swap_on_drop == "always":
             return True
@@ -461,7 +466,10 @@ class Engine:
 
     def _on_drag_start(self, drag: Drag) -> None:
         if not self.cfg.settings.show_overlay_on_drag:
-            self.watcher.cancel()
+            # Nothing to draw. An ordinary drag then has nothing left to do, but a
+            # tear-off still owes its window a drop when the button comes up.
+            if not drag.tearoff:
+                self.watcher.cancel()
             return
         self.state = EngineState(
             dragging=True, monitor=drag.monitor, zone=drag.highlight,
@@ -471,6 +479,8 @@ class Engine:
                           drag.info.title, drag.span, self._swap_preview(drag))
 
     def _on_drag_update(self, drag: Drag) -> None:
+        if not self.cfg.settings.show_overlay_on_drag:
+            return
         self.state.zone = drag.highlight
         self.state.span = drag.span
         self.overlay.show(drag.monitor, drag.zones, drag.highlight,
@@ -482,10 +492,11 @@ class Engine:
         indices = drag.target_zones
         px, py = drag.pointer
         log.debug(
-            "drop at (%d,%d): %s rect=%s highlight=%s span=%s -> %s",
+            "drop at (%d,%d): %s rect=%s highlight=%s span=%s%s -> %s",
             px, py, drag.info.key[:36], drag.info.visible.as_tuple(),
             None if drag.highlight is None else drag.highlight + 1,
-            drag.span, _zone_label(indices) if indices else "nothing",
+            drag.span, " tearoff" if drag.tearoff else "",
+            _zone_label(indices) if indices else "nothing",
         )
         if not indices:
             return

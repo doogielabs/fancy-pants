@@ -24,16 +24,18 @@ did, until the mover had to be the window being claimed.
 The other half of the gesture is the **tear-off**: grab a browser tab, drag it out,
 let go. Neither browser gives us anything to grab, in its own way. Firefox moves no
 managed window at all and maps the tab window about 0.5 s *after* the button is
-released. Chromium creates it about 0.25 s *into* the drag and then moves it itself,
-which the rules above refuse to claim - correctly, because moving a window while the
-application is still dragging it is how one ends up in two places at once. But the
-user was pointing at a zone the whole time.
+released. Chromium creates it about 0.25 s *into* the drag and then moves it itself, which must
+not be treated as an ordinary grab: moving a window while the application is still
+dragging it is how one ends up in two places at once. But the user was pointing at a
+zone the whole time, so the tear-off is handled on two paths.
 
-So a press that lasted long enough to be a drag, travelled, and ended over a zone
-*arms* a tear-off; a window that came into existence **during or after that press**
-and is under the point where the button was released gets placed in the zone pointed
-at. Judging birth against the start of the press rather than its end is what covers
-both browsers with one rule. See :class:`TearOff`.
+*If the window that is moving is one that came into existence during this press*, it
+is followed as a drag with :attr:`Drag.tearoff` set - the zones light up as it
+travels and nothing touches it until the button comes up. *Otherwise* the release
+arms a tear-off, and a window born during or after that press which is under the
+point where the button was released gets placed in the zone pointed at. Judging birth
+against the start of the press rather than its end is what covers both browsers with
+one rule. See :class:`TearOff`.
 """
 
 from __future__ import annotations
@@ -107,6 +109,11 @@ class Drag:
     #: drag, so the ButtonRelease never reaches us; whatever was held at the last
     #: motion is what the drop is judged on - stack, or swap with the occupant.
     mods: int = 0
+    #: This "drag" belongs to a window the application made while the button was
+    #: held - a tab being torn out. The zones light up as it moves, but the window
+    #: is not touched until the button comes up: the application is still dragging
+    #: it, and two owners is what put windows in the wrong place before.
+    tearoff: bool = False
     started: float = field(default_factory=time.monotonic)
 
     @property
@@ -212,6 +219,8 @@ class DragWatcher:
         #: Last moment the button was seen released. Windows mapped after that
         #: appeared while the button was held.
         self._button_up = time.monotonic()
+        #: Most recent window creation or map anywhere: 0 until something new appears.
+        self._last_born = 0.0
         self.drag: Drag | None = None
         #: The press in progress while no drag has started, and the tear-off its
         #: release armed. See :meth:`_release_press` and :meth:`_check_tearoff`.
@@ -257,7 +266,11 @@ class DragWatcher:
             self._last_move = (xid, now)
         elif etype in (X.MapNotify, X.CreateNotify):
             # Both the frame and its client are reported; _begin checks either.
-            self._born[xid_of(ev.window)] = now
+            xid = xid_of(ev.window)
+            self._born[xid] = now
+            #: Scalar "has anything new appeared lately", so a press can ask that
+            #: without hit-testing through every window on every idle tick.
+            self._last_born = max(self._last_born, now)
         elif etype in (X.DestroyNotify, X.UnmapNotify):
             xid = xid_of(ev.window)
             self._self_moves.pop(xid, None)
@@ -300,9 +313,14 @@ class DragWatcher:
             age = time.monotonic() - self._last_move[1]
             if age > MOVE_LAG_S:
                 return
-            if not self._trigger_held(mask):
+            trigger = self._trigger_held(mask)
+            if not trigger and not (self.tearoff != "off"
+                                    and self._last_born > self._press.at):
+                # Without the trigger, only a window that appeared after this press
+                # began - a tab being torn out - can start anything, and that is
+                # settled without touching the X connection.
                 return
-            self._begin(px, py)
+            self._begin(px, py, trigger)
             if self.drag is not None:
                 # A window is being dragged; that owns the gesture. A tear-off must
                 # not also fire when it ends, or two windows move for one release.
@@ -323,6 +341,9 @@ class DragWatcher:
                 # pointer is in the gap and inside no zone at all.
                 zone = drag.span[0]
             self.drag = None
+            # Same reason as the idle branch: the next press must be able to tell
+            # what was on screen before it, and this window's birth predates now.
+            self._button_up = time.monotonic()
             if self.on_end:
                 self.on_end(drag, zone)
             return
@@ -343,7 +364,7 @@ class DragWatcher:
         want = modifier_mask_for(self.trigger)
         return bool(mask & want) if want else True
 
-    def _begin(self, px: int, py: int) -> None:
+    def _begin(self, px: int, py: int, trigger: bool) -> None:
         monitors = self.monitors_fn()
         if not monitors:
             return
@@ -356,21 +377,28 @@ class DragWatcher:
             return
         # The window under the pointer is the one being dragged - but only if it is
         # also the window that moved. "Topmost here" says where the pointer is, not
-        # who is being held: during someone else's drag (a Firefox tab tearing off,
-        # a menu, a tooltip, a browser reconfiguring its helper windows) something
-        # nearby moves, while the topmost window at the pointer may be one that was
-        # already sitting there. Claiming it snaps an untouched window into a zone.
+        # who is being held: during someone else's drag (a tab tearing off, a menu,
+        # a tooltip, a browser reconfiguring its helper windows) something nearby
+        # moves, while the topmost window at the pointer may be one that was already
+        # sitting there. Claiming it snaps an untouched window into a zone.
         # Muffin configures frame and client alike, so either id counts.
         if not self._last_move or self._last_move[0] not in (hit.frame, hit.xid):
             return
         # A window that came into existence while the button was held is not
-        # something the user grabbed: tearing a tab out creates its window under
-        # the pointer and Firefox goes on moving it with its own drag. Snapping it
-        # here fights that, and the two disagree about where it ends up - the
-        # symptom being a new window dumped over everything else. Let the
-        # application finish; the tab can be zoned from its titlebar afterwards.
+        # something the user grabbed - nobody had it in their hand yet. Chromium
+        # tears a tab out exactly this way: it makes the window partway through the
+        # drag and moves it itself. So it is followed, not held: the zones light up
+        # as it travels and nothing is touched until the button comes up, which is
+        # after the application has let go. Claiming it as an ordinary drag was the
+        # bug that dumped new windows over everything else.
         born = max(self._born.get(hit.frame, 0.0), self._born.get(hit.xid, 0.0))
-        if born > self._button_up:
+        tearoff = born > self._button_up
+        if tearoff:
+            if self.tearoff == "off":
+                return
+            if self.tearoff == "trigger" and not trigger:
+                return
+        elif not trigger:
             return
         self.drag = Drag(
             info=hit,
@@ -378,6 +406,7 @@ class DragWatcher:
             zones=zones,
             start_pointer=(px, py),
             pointer=(px, py),
+            tearoff=tearoff,
         )
         self._update_highlight(self.drag, px, py)
         if self.on_start:

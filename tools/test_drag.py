@@ -35,6 +35,7 @@ import tempfile
 import time
 import types
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -466,6 +467,16 @@ def test_swap(h: Harness, r: Results) -> None:
     h.destroy_windows()
 
 
+def fake_drag(mods: int = 0, tearoff: bool = False) -> Any:
+    """Only the parts of a :class:`Drag` that ``swap_wanted`` reads.
+
+    A real Drag needs a live window; these questions are about the modifier mask
+    and nothing else. Keep every field it touches here, so adding one to the rule
+    fails in this file rather than in someone's drop.
+    """
+    return types.SimpleNamespace(mods=mods, tearoff=tearoff)
+
+
 def test_stack(h: Harness, r: Results) -> None:
     """Two windows in one zone is a normal arrangement, not something to undo."""
     print("stack: occupied zones overlap unless a swap was asked for")
@@ -519,10 +530,18 @@ def test_stack(h: Harness, r: Results) -> None:
     h.cfg.settings.swap_on_drop = "modifier"
     h.cfg.settings.swap_modifier = "ctrl"
     r.check("mode 'modifier' swaps only while the configured key is held",
-            h.engine.swap_wanted(types.SimpleNamespace(mods=X.ControlMask))
-            and not h.engine.swap_wanted(types.SimpleNamespace(mods=0)))
+            h.engine.swap_wanted(fake_drag(mods=X.ControlMask))
+            and not h.engine.swap_wanted(fake_drag(mods=0)))
     r.check("some other modifier does not trigger a swap",
-            not h.engine.swap_wanted(types.SimpleNamespace(mods=X.Mod1Mask)))
+            not h.engine.swap_wanted(fake_drag(mods=X.Mod1Mask)))
+    # A torn-off tab has no space of its own to give back, so it stacks whatever
+    # the mode or the hand says.
+    r.check("a tear-off never swaps, whatever the modifier says",
+            not h.engine.swap_wanted(fake_drag(mods=X.ControlMask, tearoff=True)))
+    h.cfg.settings.swap_on_drop = "always"
+    r.check("a tear-off never swaps even in 'always' mode",
+            not h.engine.swap_wanted(fake_drag(tearoff=True)))
+    h.cfg.settings.swap_on_drop = "modifier"
 
     # X recycles window ids, so a record left behind by a closed window can be
     # picked up by an unrelated one. Inherited, it would make that window's first

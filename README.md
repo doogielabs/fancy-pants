@@ -114,14 +114,17 @@ tearing a Firefox tab into its own window from dragging whatever happened to be
 under the pointer, or fighting the browser for control of the new tab window.
 
 **A torn-off tab still lands in your zone.** Tearing a tab out makes a new window
-rather than moving one: Chromium creates it about a quarter of the way into the drag
-and moves it itself, Firefox waits until you release. Either way no overlay appears,
-because nothing is being dragged - but if the gesture travelled and you released over
-a zone, the window that appeared there is placed in it, spanning included. **No key
-needs to be held**, and none should: Chromium cancels its own tab drag the moment the
-modifier mask changes mid-flight, so pressing Shift halfway through stops the drag
-dead. It never swaps with the zone's occupant, since the tab has no space of its own
-to give back.
+rather than moving one, and the two browsers do it differently: Chromium creates it
+about a quarter of the way into the drag and moves it itself, Firefox waits until you
+release. Chromium's window is really moving, so **the zones light up as you drag the
+tab** and it drops where you release - we follow it, but never touch it while your
+button is down, because the browser is still dragging it. Firefox has nothing to show
+(nothing moves until you let go), so its window is placed a moment after release, in
+the zone you were over. Either way, spanning works as usual. **No key needs to be
+held**, and none should: Chromium cancels its own tab drag the moment the modifier
+mask changes mid-flight, so pressing Shift halfway through stops the drag dead. A
+torn-off tab never swaps with the zone's occupant - it has no space of its own to
+give back.
 
 `fancy-zones set snap_torn_off_tabs always|trigger|off` - `trigger` only places the
 window if the drag trigger was held throughout (enough for Firefox), `off` leaves

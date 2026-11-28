@@ -210,6 +210,20 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   candidate must have appeared during or after the press; windows with no recorded
   birth time (mapped before the daemon started) can never qualify, so a Shift-dragged
   text selection that produces no window places nothing.
+* **A tear-off in flight is followed, not held.** Chromium's window really does move,
+  so it can be tracked: the zones light up while the tab travels and the drop happens
+  on release, with nothing touching the window while the button is down. That needs
+  the trigger test *inside* the candidate check rather than in front of it - gated
+  early, a keyless Chromium tear-off never reaches the code that would recognise it,
+  which is exactly how it failed first. The cheap guard that keeps ordinary clicks
+  from enumerating every window on every tick is a scalar: "has any window appeared
+  since this press began".
+* **Record the release moment on every path that ends a press.** It is the reference
+  for "this window appeared while the button was held", and it was only refreshed on
+  idle ticks in the branch where no drag had started. After a real drag ended, the
+  next press therefore still believed the previous window had been born during *it*,
+  and an ordinary window kept looking like a tear-off - which silently turns off
+  swapping for it. The drag-end branch stamps it too.
 * **A tab strip is inside the frame rect either way.** Firefox reports
   `_NET_FRAME_EXTENTS` of `(0, 0, 32, 0)` - a real Muffin titlebar - and the tab
   strip sits just below it, inside the client area. Hit-testing a drag uses the

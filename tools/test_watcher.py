@@ -103,28 +103,41 @@ class Rig:
                            work=Rect(0, 0, 2000, 1200), primary=True)
         self.zones = [Rect(0, 0, 1000, 1200), Rect(1000, 0, 1000, 1200)]
         self.started: list[int] = []
+        #: Releases of a tracked drag: (xid, zones the drop fills).
+        self.ended: list[tuple[int, tuple[int, ...]]] = []
         #: Tear-offs the watcher reported, in order.
         self.torn: list = []
         self.w = DragWatcher(
             self.xw, lambda: [self.mon], lambda m: self.zones, trigger="shift",
             on_start=lambda d: self.started.append(d.xid),
+            on_end=lambda d, z: self.ended.append((d.xid, d.target_zones)),
             on_tearoff=lambda t: self.torn.append(t),
         )
 
-    def appear(self, info: WindowInfo) -> None:
-        """A window that existed before we started watching."""
+    def _register(self, info: WindowInfo) -> None:
+        """Put a window on the fake connection and report it as X would.
+
+        Mapping configures the window once at its initial position (measured in
+        probe_events.py), for frame and client. That first sight matters: moves are
+        judged against the last geometry seen, so a window that was never
+        configured has nothing to move away from.
+        """
         self.xw.add(info)
         self.w.handle_x_event(mapped(info.frame))
         self.w.handle_x_event(mapped(info.xid))
         self.w.handle_x_event(configure(info.frame, info.frame_rect.x,
                                         info.frame_rect.y,
                                         info.frame_rect.w, info.frame_rect.h))
+        self.w.handle_x_event(configure(info.xid, info.rect.x, info.rect.y,
+                                        info.rect.w, info.rect.h))
+
+    def appear(self, info: WindowInfo) -> None:
+        """A window that existed before we started watching."""
+        self._register(info)
 
     def born_now(self, info: WindowInfo) -> None:
-        """A window created and mapped right now, while the button is held."""
-        self.xw.add(info)
-        self.w.handle_x_event(mapped(info.frame))
-        self.w.handle_x_event(mapped(info.xid))
+        """A window created and mapped right now - a tab being torn out."""
+        self._register(info)
 
     def idle(self) -> None:
         """One tick with nothing held: fixes the 'button last released' moment."""
@@ -236,27 +249,29 @@ def main() -> int:
     r.check("a restack (same geometry) is not a move", rig.w.drag is None,
             f"claimed {rig.w.drag.info.title if rig.w.drag else None}")
 
-    # --- tearing a tab out of Firefox -------------------------------------
+    # --- tearing a tab out: the window appears mid-press -------------------
     rig = Rig()
     rig.appear(a)
     rig.idle()
     tab = window(0xC0, 0xD0, Rect(280, 210, 500, 400), "torn-off tab")
     rig.hold(300, 220)            # button down on the tab strip of the browser
-    rig.born_now(tab)             # Firefox creates the new window under the pointer
-    rig.move(tab, 320, 240)       # and moves it itself as the drag continues
+    rig.born_now(tab)             # the browser makes the new window under it...
+    rig.move(tab, 320, 240)       # ...and moves it itself as the drag continues
     rig.hold(340, 260)
-    r.check("a window created during this press is never claimed",
-            rig.w.drag is None,
-            f"claimed {rig.w.drag.info.title if rig.w.drag else None}")
+    r.check("a window created during this press is followed as a tear-off",
+            rig.w.drag is not None and rig.w.drag.tearoff,
+            f"drag={rig.w.drag.info.title if rig.w.drag else None}")
 
     # ... and once the browser has finished with it, it zones normally.
     rig.xw.pointer_state = (0, 0, 0)
     rig.w.tick()                  # released
     rig.move(tab, 360, 300)
     rig.hold(500, 420)
-    r.check("the torn-off window can be dragged afterwards",
-            rig.w.drag is not None and rig.w.drag.xid == tab.xid,
-            f"drag={rig.w.drag.info.title if rig.w.drag else None}")
+    r.check("the torn-off window is an ordinary drag afterwards",
+            rig.w.drag is not None and rig.w.drag.xid == tab.xid
+            and not rig.w.drag.tearoff,
+            f"drag={rig.w.drag.info.title if rig.w.drag else None},"
+            f"tearoff={getattr(rig.w.drag, 'tearoff', None)}")
 
     # --- our own placement is not a user drag -----------------------------
     rig = Rig()
@@ -382,28 +397,45 @@ def main() -> int:
     r.check("a real drag still starts", started)
     r.check("and its release does not also place something else", not rig.torn)
 
-    # --- Chromium's timing: the window is made *during* the drag ---------------
+    # --- Chromium's timing, no keys held --------------------------------------
     # Measured on Chromium 157: the tab window appears about a quarter of the way
-    # into the press and the browser then moves it itself. It must not be claimed as
-    # a drag (that is what fights the application), yet it must still be placed.
+    # into the press and the browser moves it itself. It is followed, so the zones
+    # light up while the tab travels, but never held - nothing moves until release.
+    # No modifier is involved, because pressing one mid-drag cancels Chromium's own
+    # drag; that is what "always" mode is for.
     rig = Rig()
     rig.appear(a)
     rig.idle()
     tab = window(0xC8, 0xD8, Rect(900, 300, 1230, 1066), "New Tab - Chromium")
-    rig.hold(950, 350)                      # press on the tab strip
+    rig.hold(950, 350, shift=False)         # press on the tab strip, no keys held
     rig.born_now(tab)                       # Chromium makes the window mid-drag...
     rig.move(tab, 500, 700)                 # ...and moves it with the cursor
-    rig.hold(620, 820)
-    claimed = rig.w.drag is not None        # nothing here is ours to grab
+    rig.hold(620, 820, shift=False)
+    tracked = rig.w.drag is not None and rig.w.drag.tearoff
     time.sleep(0.2)                         # the drag goes on for a moment
     rig.release(600, 800)                   # over zone 1
     rig.ticks_while_idle(0.3)
-    r.check("a window made mid-drag is not claimed as a drag", not claimed,
-            f"drag={rig.w.drag.info.title if rig.w.drag else None}")
-    r.check("and it lands in the zone that drag ended over",
-            len(rig.torn) == 1 and rig.torn[0].xid == tab.xid
-            and rig.torn[0].indices == (0,),
-            f"{[(t.info.title, t.indices) for t in rig.torn]}")
+    r.check("a mid-drag window is followed without any key held", tracked)
+    r.check("its release places it in the zone the drag ended over",
+            rig.ended == [(tab.xid, (0,))], f"{rig.ended}")
+    r.check("and the post-release path does not also fire", not rig.torn)
+
+    # ... in conservative mode a tear-off with no key is left to the browser.
+    rig = Rig()
+    rig.appear(a)
+    rig.idle()
+    rig.w.tearoff = "trigger"
+    tab2 = window(0xC9, 0xD9, Rect(900, 300, 1230, 1066), "New Tab - Chromium")
+    rig.hold(950, 350, shift=False)
+    rig.born_now(tab2)
+    rig.move(tab2, 500, 700)
+    rig.hold(620, 820, shift=False)
+    time.sleep(0.2)
+    rig.release(600, 800)
+    rig.ticks_while_idle(0.3)
+    r.check("trigger mode leaves a keyless tear-off entirely alone",
+            rig.w.drag is None and not rig.ended and not rig.torn,
+            f"drag={rig.w.drag} ended={rig.ended} torn={len(rig.torn)}")
 
     # ... the setting turns the whole thing off.
     rig = Rig()
