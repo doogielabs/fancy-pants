@@ -122,8 +122,12 @@ sudo apt install ./dist/fancy-pants_0.5.0_all.deb
 The build unpacks its own artifact and checks it before telling you it succeeded: the
 dependency list, every installed path, all nine icon sizes, `desktop-file-validate` on
 both `.desktop` files, and the packaged launcher actually run from an unpacked tree
-with no checkout in sight. That is where packaging bugs live — a file staged one
-directory too shallow installs fine on the build machine and does nothing on yours.
+with no checkout in sight. Then `./tools/test_deb_in_docker.sh` installs it in a clean
+`ubuntu:24.04` container — deliberately without the GTK and GI packages pre-installed,
+so a wrong `Depends` line fails there rather than on your machine — and diffs `dpkg -L`
+against the file manifest the build wrote. That is where packaging bugs live: a file
+staged one directory too deep installs perfectly and does nothing, because no icon theme
+will look in `/usr/share/icons/hicolor/hicolor/`.
 
 | Path | What it is |
 | --- | --- |
@@ -437,10 +441,14 @@ fancy-pants diagnose-drag       # why a gesture lit up nothing: one line per pre
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
-`stack`, `cycle`, `span`, `status`. `math`, `placement`, `stack`, `cycle` and
+`recycled`, `stack`, `cycle`, `span`, `junction`, `status`. `math`, `placement`, `stack`, `cycle` and
 `status` never touch the pointer and only move windows they create. `drag`, `swap`
 and `span` drive a real drag with the XTEST extension, so they **take over your
-mouse** for a couple of seconds; `keyboard` moves whatever window is focused. None
+mouse** for a couple of seconds; `keyboard` moves whatever window is focused.
+`swap_drag` — the same exchange driven through a real gesture rather than asked for
+directly — is left out of the default run: a scripted drag depends on Muffin emitting two
+or four configure events in 900 ms and sometimes never ends, which measures the script
+rather than the swapping. Run it by name with your hands off the mouse. None
 of them ever move a window they did not create - and `status`, which needs a second
 client to own a shortcut, grabs `<Super>F12` on its own connection and gives it
 back.
@@ -506,6 +514,7 @@ tools/
   probe_events.py      raw X structure events for move / restack / map
   make_icons.py        regenerate icons/ from the source artwork (needs Pillow)
   make_deb.py          build dist/fancy-pants_<version>_all.deb and verify it
+  test_deb_in_docker.sh  install that .deb in a clean ubuntu:24.04 (needs docker)
 docs/platform-notes.md   everything learned about Muffin's quirks
 ```
 
