@@ -127,8 +127,8 @@ downloaded from PyPI. Everything it needs is already in apt, so the supported wa
 install it machine-wide is a package:
 
 ```bash
-./tools/make_deb.py                          # -> dist/fancy-pants_0.5.0_all.deb
-sudo apt install ./dist/fancy-pants_0.5.0_all.deb
+./tools/make_deb.py                          # -> dist/fancy-pants_0.5.1_all.deb
+sudo apt install ./dist/fancy-pants_0.5.1_all.deb
 ```
 
 The build unpacks its own artifact and checks it before telling you it succeeded: the

@@ -7,7 +7,7 @@ search result. The config directory moves itself; see
 :func:`fancypants.config.migrate_legacy_dirs`.)
 """
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 #: One source for the name everything user-visible is built from: the config and
 #: state directories, the console script the desktop files call, the launcher shim,
