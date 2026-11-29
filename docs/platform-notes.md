@@ -453,3 +453,17 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   windows under *its* settings. If a scenario's expectations involve drops, stop the
   daemon first (`fancy-pants stop`) - or accept that whichever process moved the window
   last is the one whose rules you just measured.
+* **At login the panel does not exist yet - for anyone.** An autostarted daemon reads
+  the work area seconds before Cinnamon's panel reserves its strut, so `Gdk` hands back
+  `work == geom` and every bottom-row zone is a panel-height too tall. Muffin does not
+  clamp such drops either, because its strut accounting is not settled yet either: the
+  windows really do end up under the panel, and the panel then covers them. The key
+  (`name|WxH`) does not change when the strut appears, so a cache compared by key
+  alone keeps the stale read for the whole session - which is exactly what happened
+  on the first boot after release. `refresh_monitors()` compares geometry and work
+  area, and `reflow_workarea()` moves windows that sit where the *stale* zones put
+  them (matched with the stacking tolerance, once per change); `test_drag.py
+  workarea` reproduces it without rebooting. Note that Muffin clamps a drop onto a
+  strut it already knows about, so the test's precondition is "at the stale rect or
+  clamped from it", not literally below the panel - and the tolerance must be at
+  least the strut height for the reflow to recognise its own handiwork.

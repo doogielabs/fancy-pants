@@ -754,9 +754,76 @@ class Engine:
                 self.xw.forget(xid)
 
     def refresh_monitors(self) -> bool:
-        """Re-read displays; returns True when the topology changed."""
+        """Re-read displays; returns True when the topology or a work area changed.
+
+        Compares geometry and work area, not just keys. A strut appearing after
+        startup - Cinnamon's panel settling a beat behind an autostarted daemon -
+        leaves ``name|WxH`` untouched while invalidating every zone row that
+        touches it. Comparing keys alone kept that first stale read forever: on
+        the first login after release, windows snapped under the panel for the
+        whole session because nothing ever re-read what the panel had claimed.
+        """
         fresh = list_monitors()
-        if [m.key for m in fresh] == [m.key for m in self.monitors]:
+        if [(m.key, m.geom, m.work) for m in fresh] == \
+                [(m.key, m.geom, m.work) for m in self.monitors]:
             return False
+        previous = self.monitors
         self.monitors = fresh
+        # A display that kept its identity but changed work area needs its
+        # occupants moved. Pair by position (list_monitors orders left to right)
+        # and reflow only when name and key match as well, so a genuine topology
+        # change stays the business of seed() instead of dragging windows around.
+        for old, mon in zip(previous, fresh):
+            if (old.name == mon.name and old.key == mon.key
+                    and old.work != mon.work):
+                self.reflow_workarea(old, mon)
         return True
+
+    def reflow_workarea(self, old: Monitor, new: Monitor) -> int:
+        """Move windows sitting exactly where this display's old work area put them.
+
+        Called when a work area changed without the display changing identity: the
+        panel arriving after login, or being moved, hidden or resized. Matching is
+        by geometry with the stacking tolerance - the same judgement
+        :meth:`zone_mates` makes, for the same reason: placement memory is lost on
+        restart, and this fires within seconds of a login restart in the case that
+        matters. The zones are resolved from the *stale* monitor, so what we look
+        for is precisely "where we would have put it with what we believed then".
+        A hand-placed window does not match; a maximised one has already been
+        re-fitted by Muffin and does not either. What does match was put there by
+        us, or coincides with a zone to within the tolerance - and in both cases
+        the same zone's new rect is where it was meant to be.
+        """
+        layout = self.layout_for(new)
+        if layout is None or not layout.zones:
+            return 0
+        old_zones = self.zones_px(old, layout)
+        new_zones = self.zones_px(new, layout)
+        moved = 0
+        for info in self.xw.managed():
+            if self.xw.is_fullscreen(info.xid):
+                continue
+            vis = info.visible
+            for i, z in enumerate(old_zones):
+                if i >= len(new_zones) or z == new_zones[i]:
+                    continue
+                if not all(abs(getattr(vis, a) - getattr(z, a)) <= _STACK_TOL
+                           for a in "xywh"):
+                    continue
+                target = new_zones[i]
+                self._placing = True
+                try:
+                    self.watcher.note_self_move(info.frame, info.xid)
+                    self.xw.move_resize(info.xid, target)
+                finally:
+                    self._placing = False
+                log.info(
+                    "work area on %s changed: reflowed %s %s -> %s",
+                    new.name, info.key[:48], vis.as_tuple(), target.as_tuple(),
+                )
+                moved += 1
+                break
+        if moved:
+            log.info("reflowed %d window(s) after work-area change on %s",
+                     moved, new.name)
+        return moved

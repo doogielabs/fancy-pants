@@ -20,15 +20,18 @@ Scenarios:
     span       dragging onto the line between zones fills both
     junction   a corner where three or four zones meet fills all of them
     status     the daemon's shortcut report, including a real grab refusal
+    workarea   the panel strut settling after login: stale zones self-heal and
+               windows snapped against them reflow into place
 
-`placement`, `math`, `stack`, `cycle`, `junction` and `status` never touch the
-pointer. `keyboard` moves the focused window; `drag`, `swap` and `span` drive a
+`placement`, `math`, `stack`, `cycle`, `junction`, `status` and `workarea` never
+touch the pointer. `keyboard` moves the focused window; `drag`, `swap` and `span` drive a
 real drag with XTEST and take over the mouse for a couple of seconds.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import sys
 import tempfile
@@ -1258,6 +1261,94 @@ def test_junction(h: Harness, r: Results) -> None:
                 widest <= 2, f"largest mid-edge group {widest}")
 
 
+def test_workarea(h: Harness, r: Results) -> None:
+    """The panel settling after login must not leave zones - or windows - wrong.
+
+    Reproduces the boot race without rebooting: cache a monitor whose work area is
+    its full geometry - exactly what Gdk reports before Cinnamon's panel has
+    reserved its strut - snap a window into the bottom row with that stale belief,
+    then let refresh_monitors() re-read reality. Comparing `name|WxH` alone (the
+    original bug) found "nothing changed", so every drop kept the stale row for
+    the session; the fix must notice the work area moved under an unchanged key,
+    and pull the hung window up into what its zone actually is now.
+    """
+    print("workarea: panel settling after login")
+    fresh = list_monitors()
+    real = next((m for m in fresh if m.work != m.geom), None)
+    if real is None:
+        r.skip("workarea", "no display here has a strut eating into its work area")
+        return
+    layout = h.engine.layout_for(real)
+    if layout is None or not layout.zones:
+        r.skip("workarea", f"no layout assigned to {real.key}")
+        return
+
+    stale = dataclasses.replace(real, work=real.geom)
+    old_zones = h.engine.zones_px(stale, layout)
+    new_zones = h.engine.zones_px(real, layout)
+    changed = [i for i in range(min(len(old_zones), len(new_zones)))
+               if old_zones[i] != new_zones[i]]
+    if not r.check("the strut actually moves some zones", bool(changed),
+                   f"{real.name}: work={real.work.as_tuple()} geom={real.geom.as_tuple()}"):
+        return
+
+    # Pretend the daemon started before the panel had claimed its space.
+    h.engine.monitors = [stale if m.key == real.key else m
+                         for m in h.engine.monitors]
+    idx = max(changed, key=lambda i: old_zones[i].bottom)
+
+    xid = h.make_window(Rect(real.work.x + 300, real.work.y + 120, 900, 600),
+                        "fz-reflow")
+    by: int | None = None
+    try:
+        h.settle(0.25)
+        # The stale drop may land clamped: Muffin refuses to leave a window
+        # overlapping a strut it already knows about - in the login race it did
+        # not know yet, which is how real windows ended up covered. Either way
+        # the precondition is the same: the window sits where the STALE zones
+        # put it (plus or minus that clamp), and not where the true zones would.
+        h.engine.snap_zones(xid, stale, (idx,))
+        h.settle(0.3)
+        hung = h.rect_of(xid)
+        near_stale = hung is not None and all(
+            abs(getattr(hung, a) - getattr(old_zones[idx], a)) <= 60
+            for a in "xywh")
+        r.check("window sits where the stale zones put it, not the true ones",
+                near_stale and not h.matches(hung, new_zones[idx]),
+                f"got={hung and hung.as_tuple()} stale={old_zones[idx].as_tuple()}"
+                f" true={new_zones[idx].as_tuple()}")
+
+        # A hand-placed window must survive the reflow untouched.
+        side = Rect(real.work.x + 137, real.work.y + 91, 517, 331)
+        zone_like = any(
+            all(abs(getattr(side, a) - getattr(z, a)) <= 60 for a in "xywh")
+            for zs in (old_zones, new_zones) for z in zs)
+        by_before: Rect | None = None
+        if zone_like:
+            r.skip("bystander safety",
+                   "the bystander rect happens to coincide with a zone")
+        else:
+            by = h.make_window(side, "fz-bystander")
+            h.settle(0.2)
+            by_before = h.rect_of(by)
+
+        r.check("refresh_monitors notices a work-area change under the same key",
+                h.engine.refresh_monitors() is True)
+        h.settle(0.4)
+        after = h.rect_of(xid)
+        r.check("window reflowed into its zone as the work area really is",
+                h.matches(after, new_zones[idx]),
+                f"got={after and after.as_tuple()} want={new_zones[idx].as_tuple()}")
+        if by is not None:
+            r.check("hand-placed window untouched",
+                    h.matches(h.rect_of(by), by_before),
+                    f"{by_before and by_before.as_tuple()}")
+        r.check("a second look finds nothing more to do",
+                h.engine.refresh_monitors() is False)
+    finally:
+        h.destroy_windows()
+
+
 SCENARIOS = {
     "math": test_math,
     "placement": test_placement,
@@ -1270,6 +1361,7 @@ SCENARIOS = {
     "span": test_span,
     "junction": test_junction,
     "status": test_status,
+    "workarea": test_workarea,
     # Runs on demand only: see test_swap_by_drag's docstring. `python3
     # tools/test_drag.py swap_drag` is how to run it, and a failure there means the
     # scripted gesture never reached the watcher, not that swapping is broken.
