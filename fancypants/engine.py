@@ -376,15 +376,22 @@ class Engine:
         info = self.xw.info(xid)
         place = self._placement_of(xid, info)
         dest: Rect | None = None
+        #: Zones of dest when a trusted record describes it; None means derive.
+        dest_zones: tuple[int, ...] | None = None
+        dest_key: str = monitor.key
         if origin is not None:
             if place and place.where_we_left_it(origin):
                 dest = place.rect          # exchange tiles, not pixels
+                dest_zones = place.zones   # the record IS that rect's truth
+                dest_key = place.monitor_key
             else:
                 dest = origin              # the honest grab rectangle
         elif place and info is not None and place.where_we_left_it(info.visible):
             # No gesture (a keyboard snap under swap_on_drop="always"): the
             # record, while the window still sits where it was left.
             dest = place.rect
+            dest_zones = place.zones
+            dest_key = place.monitor_key
         if dest is None and info is not None:
             dest = info.visible
         if dest is None:
@@ -409,18 +416,28 @@ class Engine:
         )
         self.watcher.note_self_move(other.frame, other.xid)
         self.xw.move_resize(other.xid, dest)
-        # The occupant's record describes where it actually is now: the zone of
-        # *its* new home if dest lies inside one (possibly on another display -
-        # a swap can send it back to where the dragged window was grabbed from),
-        # otherwise no zone at all. Deriving it from geometry rather than from
-        # the dragged window's record keeps it swappable even when that record
-        # was stale or recycled.
-        dest_mon = monitor_at(self.monitors, dest.cx, dest.cy) or monitor
-        zi = self.zone_at(dest_mon, dest.cx, dest.cy)
+        # The occupant's record describes where it actually is now. When dest
+        # is a trusted record's own rect, inherit that record's zones whole:
+        # they are the truth about that rectangle, and geometry cannot recover
+        # them - a span's bounding box has no single zone to find, its centre
+        # lands in the seam between the members or in some third zone, and
+        # window_in_zones filters on the recorded zones before it ever looks at
+        # pixels. A one-index (or (-1)) record there made the occupant invisible
+        # to every future swap into that span - measured offline on the live
+        # layout: an even two-column span's bbox centre falls in the 8 px seam,
+        # zone_at returns None, and both member zones stop reporting it. For a
+        # rectangle no record describes (a hand-placed grab, a window with no
+        # history), derive honestly from where it lands - possibly on another
+        # display, since a swap can send the occupant back across screens.
+        if dest_zones is None:
+            dest_mon = monitor_at(self.monitors, dest.cx, dest.cy) or monitor
+            dest_key = dest_mon.key
+            zi = self.zone_at(dest_mon, dest.cx, dest.cy)
+            dest_zones = (zi,) if zi is not None else (-1,)
         self.placements[other.xid] = Placement(
             xid=other.xid,
-            monitor_key=dest_mon.key,
-            zones=(zi,) if zi is not None else (-1,),
+            monitor_key=dest_key,
+            zones=dest_zones,
             rect=dest,
             restore_rect=other_place.restore_rect if other_place else None,
             frame=other.frame,

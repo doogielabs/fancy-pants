@@ -587,6 +587,40 @@ def test_swap(h: Harness, r: Results) -> None:
             h.matches(rb4, zones[0]),
             f"B got={rb4 and rb4.as_tuple()} want={zones[0].as_tuple()}")
 
+    # --- a span record survives the swap that swaps it out. A spans both zones
+    # while B still fills zone 0, and A is dropped onto B's zone claiming a grab
+    # from inside its span; the occupant takes the whole span rect, and B's
+    # record must name BOTH member zones. Deriving that record from geometry
+    # (one zone_at at the rect's centre) gave one index or none - a span's
+    # centre falls in the seam between its members or in a third zone - and
+    # window_in_zones filters on recorded zones before it looks at pixels, so
+    # the occupant went invisible to every future swap into the span. Measured
+    # offline: even two-column split, 8 px gap, zone_at(bbox centre) -> None.
+    h.engine.snap_zones(a, mon, (0, 1))
+    h.settle(0.4)
+    span = h.rect_of(a)
+    r.check("A now spans both zones",
+            span is not None and abs(span.x - min(zones[0].x, zones[1].x)) <= TOL
+            and abs(span.right - max(zones[0].right, zones[1].right)) <= TOL,
+            f"got={span and span.as_tuple()}")
+    grab = Rect(span.x + 25, span.y + 20, span.w - 50, span.h - 40)
+    h.engine.snap_zones(a, mon, (0,), swap=True, origin=grab)
+    h.settle(0.45)
+    rb5 = h.rect_of(b)
+    r.check("the occupant takes the whole span",
+            h.matches(rb5, span),
+            f"B got={rb5 and rb5.as_tuple()} want={span and span.as_tuple()}")
+    place_b = h.engine.placements.get(b)
+    r.check("B's record names the whole span, not one zone or none",
+            place_b is not None and place_b.zones == (0, 1),
+            f"record zones={place_b and place_b.zones}")
+    # exclude=a because A now legitimately fills zone 0 too - what this asks is
+    # whether B's record names the zone at all, which is the half that broke.
+    found = h.engine.window_in_zones(mon, (0,), exclude=a)
+    r.check("a later drop into a member zone still finds the span's occupant",
+            found is not None and found.xid == b,
+            f"found {found and hex(found.xid)}, B is {hex(b)}")
+
     # The exchanged window keeps its own history: undoing B must return it to where
     # B was before any of this, not to wherever A's record says.
     h.destroy_windows()
