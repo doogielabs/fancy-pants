@@ -214,6 +214,12 @@ def settings_tests(win, r: Report) -> None:
             "every binding is live" in probe3.daemon_label.get_text(),
             probe3.daemon_label.get_text())
 
+    # --- the version stamp ----------------------------------------------------
+    from fancypants import APP_NAME, __version__
+    r.check("the settings tab says which version of itself it is",
+            f"{APP_NAME} {__version__}" in probe.version_label.get_text(),
+            probe.version_label.get_text())
+
 
 def identify_tests(win, r: Report) -> None:
     """The "which display is which" chips - text, placement, and the live flash."""

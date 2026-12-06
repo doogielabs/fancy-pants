@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Callable
 
 from ._gi import GLib, Gdk, Gtk
+from . import APP_NAME, __version__
 from .config import Settings, pid_alive, read_status
 from .hotkeys import BINDINGS
 from .xwin import XWin
@@ -223,6 +224,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._build_overlay(inner)
         self._build_keys(inner)
         self._build_reset(inner)
+        self._build_footer(inner)
 
         self.sync()
         self._syncing = False
@@ -400,6 +402,21 @@ class SettingsPage(Gtk.ScrolledWindow):
         grid.attach(line, 0, 0, 2, 1)
         self.notice = Gtk.Label(xalign=0, use_markup=True, wrap=True)
         grid.attach(self.notice, 0, 1, 2, 1)
+
+    def _build_footer(self, parent: Gtk.Box) -> None:
+        """A quiet version stamp.
+
+        The control panel should be able to say which version of itself it is
+        without anyone opening a terminal - bug reports start with "what do you
+        see", and the first thing to establish is what *is* seen. Dim and small
+        on purpose: it is an answer to a question, not a headline.
+        """
+        foot = Gtk.Label(xalign=1, use_markup=True)
+        foot.set_markup(f"<small>{APP_NAME} {__version__}</small>")
+        foot.get_style_context().add_class("dim-label")
+        foot.set_margin_top(8)
+        self.version_label = foot
+        parent.pack_start(foot, False, False, 0)
 
     # ------------------------------------------------------------------ syncing
     def sync(self) -> None:
