@@ -475,9 +475,9 @@ fancy-pants diagnose-drag       # why a gesture lit up nothing: one line per pre
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
-`recycled`, `stack`, `cycle`, `span`, `junction`, `status`, `workarea`. `math`,
-`placement`, `stack`, `cycle`, `junction`, `status` and `workarea` never touch the
-pointer and only move windows they create. `drag`, `swap`
+`recycled`, `stack`, `cycle`, `span`, `junction`, `status`, `workarea`, `guard`.
+`math`, `placement`, `stack`, `cycle`, `junction`, `status`, `workarea` and
+`guard` never touch the pointer and only move windows they create. `drag`, `swap`
 and `span` drive a real drag with the XTEST extension, so they **take over your
 mouse** for a couple of seconds; `keyboard` moves whatever window is focused.
 `swap_drag` — the same exchange driven through a real gesture rather than asked for

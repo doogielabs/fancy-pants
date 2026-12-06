@@ -22,9 +22,11 @@ Scenarios:
     status     the daemon's shortcut report, including a real grab refusal
     workarea   the panel strut settling after login: stale zones self-heal and
                windows snapped against them reflow into place
+    guard      the drift-checker leaving a window alone while the user's hand
+               is back on the pointer
 
-`placement`, `math`, `stack`, `cycle`, `junction`, `status` and `workarea` never
-touch the pointer. `keyboard` moves the focused window; `drag`, `swap` and `span` drive a
+`placement`, `math`, `stack`, `cycle`, `junction`, `status`, `workarea` and
+`guard` never touch the pointer. `keyboard` moves the focused window; `drag`, `swap` and `span` drive a
 real drag with XTEST and take over the mouse for a couple of seconds.
 """
 
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import logging
 import os
 import sys
 import tempfile
@@ -496,9 +499,125 @@ def test_swap(h: Harness, r: Results) -> None:
     r.check("B was swapped into zone 1", h.matches(rb, zones[0]),
             f"got={rb and rb.as_tuple()} want={zones[0].as_tuple()}")
 
+    # --- where the occupant goes is the gesture's origin, not the release point.
+    # Carry B somewhere its record does not describe (exactly what a drag does to
+    # every record), then drop it onto zone 1 claiming the origin the gesture
+    # would have had. The old code sent A to wherever B happened to sit at
+    # release - a different spot every time; the origin is where a swap means.
+    p0 = Rect(zones[1].x + 120, zones[1].y + 90, 700, 450)    # grabbed here
+    p1 = Rect(zones[1].x + 350, zones[1].y + 250, 700, 450)   # released here
+    h.xw.move_resize(b, p1)
+    h.settle(0.3)
+    h.engine.snap_zones(b, mon, (1,), swap=True, origin=p0)
+    h.settle(0.45)
+    ra2 = h.rect_of(a)
+    r.check("the occupant lands at the gesture's origin",
+            h.matches(ra2, p0),
+            f"A got={ra2 and ra2.as_tuple()} want={p0.as_tuple()}"
+            f" (release was {p1.as_tuple()})")
+
+    # --- dropping a window back onto the zone it came from is an identity
+    # exchange: the occupant must not be shuffled around for nothing. Measured in
+    # the field as "the swap did nothing at all", twice, one second apart.
+    # Observed through the log rather than through B's position: B sits exactly
+    # on the target rect, so an unguarded exchange would "move" it nowhere
+    # visible - and displacing it first needs a bare re-move onto its own
+    # footprint, which is exactly the near-identity move Muffin transforms
+    # (measured: a +25/+20 request landing 17 px left and a titlebar off, via
+    # both routes; see platform-notes).
+    # The logger level matters: nothing calls basicConfig in a test process, so
+    # the root sits at WARNING and an INFO "swapping" line would never be
+    # emitted - a capture that stays empty proves nothing. Set the level, and
+    # assert the guard's own skip line rather than only the absence of the
+    # swap line: absence passes vacuously when there was no occupant to begin
+    # with, which is how this check once passed under mutation.
+    class Capture(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.lines: list[str] = []
+
+        def emit(self, record):
+            self.lines.append(record.getMessage())
+
+    cap = Capture()
+    eng_log = logging.getLogger("fancypants.engine")
+    saved_level = eng_log.level
+    eng_log.setLevel(logging.DEBUG)
+    eng_log.addHandler(cap)
+    try:
+        h.engine.snap_zones(a, mon, (1,), swap=True, origin=zones[1])
+    finally:
+        eng_log.removeHandler(cap)
+        eng_log.setLevel(saved_level)
+    h.settle(0.45)
+    r.check("identity drop is recognised and skipped, not exchanged",
+            any("swap skipped" in ln for ln in cap.lines)
+            and not any("swapping" in ln for ln in cap.lines),
+            f"engine said: {cap.lines}")
+    rb3 = h.rect_of(b)
+    r.check("the occupant is still where it was",
+            h.matches(rb3, zones[1]),
+            f"B got={rb3 and rb3.as_tuple()} want={zones[1].as_tuple()}")
+    ra3 = h.rect_of(a)
+    r.check("and the dragged window still fills its zone",
+            h.matches(ra3, zones[1]),
+            f"A got={ra3 and ra3.as_tuple()} want={zones[1].as_tuple()}")
+
     # The exchanged window keeps its own history: undoing B must return it to where
     # B was before any of this, not to wherever A's record says.
     h.destroy_windows()
+
+
+def test_guard(h: Harness, r: Results) -> None:
+    """The drift-checker must not fight a hand that is already on the pointer.
+
+    A drop is snapped, and within milliseconds the user may be back on the
+    button - too fast for the drag to have been classified yet, which is how the
+    ``watcher.drag`` guard missed it. Re-placing into that hand produced the
+    tug-of-war and the "snap refused" lines in the field log: whatever the user
+    is doing now outranks where we thought this window belonged.
+    """
+    print("guard: re-assert vs. the next grab")
+    mon = next((m for m in h.monitors if not m.portrait), h.monitors[0])
+    zones = h.engine.zones_px(mon)
+    if len(zones) < 2:
+        r.fail("guard", f"layout on {mon.name} has fewer than 2 zones")
+        return
+    if h.xw.button_down():
+        r.skip("guard", "a human is holding the mouse button right now")
+        return
+    xid = h.make_window(Rect(zones[0].x + 100, zones[0].y + 80, 700, 460),
+                        "fz-guard")
+    try:
+        h.settle(0.25)
+        r.check("the window snaps into its zone", h.engine.snap(xid, mon, 0))
+        h.settle(0.3)
+        # Something moves it out - a trailing configure in the field; here a
+        # direct move, which is the same thing as far as the checker is concerned.
+        out = Rect(zones[0].x + 140, zones[0].y + 110, 700, 460)
+        h.xw.move_resize(xid, out)
+        h.settle(0.3)
+
+        h.xw.button_down = lambda: True      # the hand is back on the pointer
+        try:
+            h.engine._reassert(xid, mon, (0,), zones)
+        finally:
+            del h.xw.button_down             # instance attr -> real method again
+        h.settle(0.25)
+        got = h.rect_of(xid)
+        r.check("re-assert skips while the button is down",
+                got is not None and abs(got.x - out.x) <= TOL
+                and abs(got.y - out.y) <= TOL,
+                f"got={got and got.as_tuple()} want~{out.as_tuple()}")
+
+        h.engine._reassert(xid, mon, (0,), zones)
+        h.settle(0.4)
+        back = h.rect_of(xid)
+        r.check("and re-places once the hand is off",
+                h.matches(back, zones[0]),
+                f"got={back and back.as_tuple()} want={zones[0].as_tuple()}")
+    finally:
+        h.destroy_windows()
 
 
 def test_swap_by_drag(h: Harness, r: Results) -> None:
@@ -1384,6 +1503,7 @@ SCENARIOS = {
     "junction": test_junction,
     "status": test_status,
     "workarea": test_workarea,
+    "guard": test_guard,
     # Runs on demand only: see test_swap_by_drag's docstring. `python3
     # tools/test_drag.py swap_drag` is how to run it, and a failure there means the
     # scripted gesture never reached the watcher, not that swapping is broken.

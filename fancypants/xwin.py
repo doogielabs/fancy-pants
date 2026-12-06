@@ -207,9 +207,27 @@ class XWin:
         return (max(0, int(v[15])), max(0, int(v[16])))
 
     def size_tolerance(self, xid: int) -> int:
-        """How far a window's size may legitimately miss its zone."""
+        """How far a window's size may legitimately miss its zone.
+
+        Two resize increments, not one. Measured in the field: a terminal asked
+        for 765 px settled at 799 - it rounds to its character grid *after* our
+        move lands, and the overshoot ran to two increments. Refusing that read
+        as "not in the zone" started a correction cycle that could never win,
+        because the app simply rounded again; a position-perfect window that is
+        one app-rounding tall is in its zone, and saying so ends the fight.
+        """
         inc_w, inc_h = self.size_increments(xid)
-        return max(self.SETTLE_TOL, inc_w, inc_h)
+        return max(self.SETTLE_TOL, 2 * inc_w, 2 * inc_h)
+
+    def button_down(self) -> bool:
+        """Is button 1 logically pressed right now?
+
+        Stays valid while the WM owns the pointer for a drag - which is exactly
+        when it matters: a release we inferred can be followed within
+        milliseconds by the user pressing again, and nothing that moves windows
+        should do so against that hand.
+        """
+        return bool(self.pointer()[2] & X.Button1Mask)
 
     # ------------------------------------------------------------------ util
     def win(self, xid: int):

@@ -109,6 +109,11 @@ class Drag:
     #: drag, so the ButtonRelease never reaches us; whatever was held at the last
     #: motion is what the drop is judged on - stack, or swap with the occupant.
     mods: int = 0
+    #: Where the window was when the gesture started - its "original location"
+    #: for a swap. Measured once, at classification, before the window has moved;
+    #: the release point is not it, and using the release point made every swap
+    #: land the occupant somewhere different depending on how the hand let go.
+    origin: Rect | None = None
     #: This "drag" belongs to a window the application made while the button was
     #: held - a tab being torn out. The zones light up as it moves, but the window
     #: is not touched until the button comes up: the application is still dragging
@@ -408,6 +413,7 @@ class DragWatcher:
             zones=zones,
             start_pointer=(px, py),
             pointer=(px, py),
+            origin=hit.visible,
             tearoff=tearoff,
         )
         self._update_highlight(self.drag, px, py)

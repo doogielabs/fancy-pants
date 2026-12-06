@@ -257,12 +257,17 @@ class Engine:
         info: WindowInfo | None = None,
         remember: bool = True,
         swap: bool | None = None,
+        origin: Rect | None = None,
     ) -> bool:
         """Place a window into one zone, or into several merged by their borders.
 
         A span is not a special kind of placement afterwards: the window simply
         fills the bounding box of the group, and we remember every index in it so
         the occupant can be found (and swapped) from any one of them.
+
+        ``origin`` is where the window was when a drag gesture started, when
+        there was one; a swap sends the occupant there rather than to wherever
+        the hand happened to release.
         """
         zones = zones or self.zones_px(monitor)
         indices = tuple(sorted(set(indices)))
@@ -295,7 +300,7 @@ class Engine:
         # Exchange places with the zone's occupant when the caller asked for it -
         # never while merely re-asserting a placement we already made.
         if swap:
-            self._swap_if_needed(xid, monitor, indices, target)
+            self._swap_if_needed(xid, monitor, indices, target, origin)
 
         frame = info.frame
         self._placing = True
@@ -345,25 +350,45 @@ class Engine:
             )
         return True
 
-    def _swap_if_needed(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
-                        target: Rect) -> None:
+    def _swap_if_needed(self, xid: int, monitor: Monitor,
+                        indices: tuple[int, ...], target: Rect,
+                        origin: Rect | None = None) -> None:
         """Exchange the dropped window with a lone occupant of the target zone.
 
         Called only when the caller has already decided a swap is wanted (see
         ``snap_zones``); this merely works out where each half goes.
+
+        The occupant is sent to where the dragged window *was*: the position at
+        the start of the gesture when there was one, else the last place we put
+        it, else where it currently sits. Not to wherever the hand happened to
+        release - that made the same swap land in a different spot every time,
+        because the release point is the least stable number in the transaction.
+        A gesture's origin is measured once, at button-down, before anything has
+        moved.
         """
         other = self.window_in_zones(monitor, indices, exclude=xid)
         if other is None:
             return
         info = self.xw.info(xid)
-        mine = self._placement_of(xid, info)
-        if mine and not mine.where_we_left_it(info.visible):
-            # Same recycled-id trap as in snap_zones: this record is where some other
-            # window was, so it must not become the destination we send the occupant to.
-            mine = None
-        # Send the occupant to wherever the dragged window came from.
-        dest = mine.rect if mine else (info.visible if info else None)
+        dest = origin
         if dest is None:
+            mine = self._placement_of(xid, info)
+            if mine and not mine.where_we_left_it(info.visible):
+                # Same recycled-id trap as in snap_zones: this record is where
+                # some other window was, so it must not become the destination.
+                mine = None
+            dest = mine.rect if mine else (info.visible if info else None)
+        if dest is None:
+            return
+        if all(abs(getattr(dest, a) - getattr(target, a)) <= _STACK_TOL
+               for a in "xywh"):
+            # The dragged window came from the very zone it is being dropped
+            # into: exchanging would send the occupant to exactly where this
+            # window is already going. Measured, not imagined - dropping a
+            # window back onto its own zone "swapped" it with itself, which
+            # looked like the drop had done nothing at all.
+            log.debug("swap skipped: %s came from the zone it landed in",
+                      (info.key[:40] if info else "?"))
             return
         other_place = self._placement_of(other.xid, other)
         if other_place and not other_place.where_we_left_it(other.visible):
@@ -375,10 +400,18 @@ class Engine:
         )
         self.watcher.note_self_move(other.frame, other.xid)
         self.xw.move_resize(other.xid, dest)
+        # The occupant's record describes where it actually is now: the zone of
+        # *its* new home if dest lies inside one (possibly on another display -
+        # a swap can send it back to where the dragged window was grabbed from),
+        # otherwise no zone at all. Deriving it from geometry rather than from
+        # the dragged window's record keeps it swappable even when that record
+        # was stale or recycled.
+        dest_mon = monitor_at(self.monitors, dest.cx, dest.cy) or monitor
+        zi = self.zone_at(dest_mon, dest.cx, dest.cy)
         self.placements[other.xid] = Placement(
             xid=other.xid,
-            monitor_key=mine.monitor_key if mine else monitor.key,
-            zones=mine.zones if mine else (-1,),
+            monitor_key=dest_mon.key,
+            zones=(zi,) if zi is not None else (-1,),
             rect=dest,
             restore_rect=other_place.restore_rect if other_place else None,
             frame=other.frame,
@@ -532,7 +565,7 @@ class Engine:
         GLib.timeout_add(
             70,
             lambda: self._apply_drop(drag.xid, mon, indices, drag.zones,
-                                     self.swap_wanted(drag)),
+                                     self.swap_wanted(drag), drag.origin),
         )
 
     def _on_tearoff(self, tear: TearOff) -> None:
@@ -559,10 +592,15 @@ class Engine:
         self._apply_drop(tear.xid, mon, indices, zones, swap=False)
 
     def _apply_drop(self, xid: int, monitor: Monitor, indices: tuple[int, ...],
-                    zones: list[Rect], swap: bool = True) -> bool:
-        if self.watcher.drag is not None:
-            return False          # a new drag started; leave the WM alone
-        self.snap_zones(xid, monitor, indices, zones=zones, swap=swap)
+                    zones: list[Rect], swap: bool = True,
+                    origin: Rect | None = None) -> bool:
+        if self.watcher.drag is not None or self.xw.button_down():
+            # A new drag started - or the hand is already back on the pointer,
+            # a gesture too fast to have been classified yet. Either way this
+            # drop is stale; the next one decides where the window goes.
+            return False
+        self.snap_zones(xid, monitor, indices, zones=zones, swap=swap,
+                        origin=origin)
         for delay in (180, 420, 900):
             GLib.timeout_add(
                 delay, lambda: self._reassert(xid, monitor, indices, zones)
@@ -573,6 +611,13 @@ class Engine:
                   zones: list[Rect]) -> bool:
         """Re-place a window if the WM's trailing configure moved it out."""
         if self.watcher.drag is not None:
+            return False
+        if self.xw.button_down():
+            # The hand is back on the pointer - possibly a gesture too fast to
+            # have been classified yet, which is how the watcher.drag guard
+            # missed it. Re-placing into that hand produced the tug-of-war and
+            # the "snap refused" lines in the log: whatever the user is doing
+            # now outranks where we thought this window belonged.
             return False
         want_indices = tuple(sorted(set(indices)))
         info = self.xw.info(xid)

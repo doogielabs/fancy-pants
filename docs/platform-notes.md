@@ -453,6 +453,23 @@ Measured with `./tools/probe_events.py`, and the reason each rule exists:
   windows under *its* settings. If a scenario's expectations involve drops, stop the
   daemon first (`fancy-pants stop`) - or accept that whichever process moved the window
   last is the one whose rules you just measured.
+* **A bare move that only shifts a window a few pixels inside its own footprint
+  can land transformed.** Measured against Muffin: nudging a window that already
+  fills a zone by +25/+20 came back 17 px left and a titlebar off - identically
+  through `_NET_MOVERESIZE_WINDOW` and through a raw client configure - while
+  every zone-to-zone snap and every size-changing move (including the reflow's)
+  landed to the pixel. Production never issues such a move: snaps go zone to
+  zone, and the identity-swap guard skips the one case that would have been a
+  no-op exchange. So this is a harness trap, not a product bug - but a test that
+  needs an occupant *displaced* from its zone should observe the decision
+  through the log (or displace with a real move to another zone), never by
+  re-moving the window onto its own footprint.
+* **A capture-based check must set the logger level.** Nothing calls
+  `basicConfig` in a test process, so the root logger sits at WARNING and an
+  INFO line never becomes a record - a handler attached to a module logger sees
+  an empty list whether the code ran or not. The identity-swap check passed
+  under mutation exactly this way until it asserted the guard's own skip line
+  at DEBUG level: absence of a line proves nothing when every line is absent.
 * **At login the panel does not exist yet - for anyone.** An autostarted daemon reads
   the work area seconds before Cinnamon's panel reserves its strut, so `Gdk` hands back
   `work == geom` and every bottom-row zone is a panel-height too tall. Muffin does not
