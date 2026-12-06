@@ -292,6 +292,15 @@ python3 -m fancypants set zone_cycle false     # frees both keys
 Set `settings.trigger` to `"ctrl"`, `"alt"`, `"super"` or `"none"` (zones appear
 on every drag, no modifier) to taste.
 
+**Where the daemon logs.** Started from a terminal it logs there, as you would
+expect. Started by autostart - which is how it runs on every login - it has no
+terminal, and where plain stderr goes then is up to the session: Cinnamon catches
+it in `.xsession-errors`, private and truncated at every login. So with no tty
+attached it also writes `~/.local/state/fancy-pants/daemon.log` (1 MB, three
+generations kept): every snap with the rect it asked for and got, every display
+change, every reflow. When something did not happen, that file is the first place
+to look - and the only one that survives a reboot.
+
 ## Designing layouts
 
 ```bash
@@ -449,6 +458,9 @@ of a wider strip below those windows.
 ./tools/test_drag.py            # everything, including simulated drags
 ./tools/test_editor.py          # editing model, save round-trip, Settings tab
 ./tools/test_install.py         # installs into a throwaway HOME and runs it
+./tools/test_app.py             # config changes under a live daemon: hotkey off
+                                # really means off, the log file appears when
+                                # there is no terminal to write to
 ./tools/check_overlay.py        # does the overlay paint where it should
 ./tools/check_identify.py       # do the chips paint, and every zone land on its rect
 ./tools/check_click_through.py  # does a flash leave the desktop clickable? moves your
@@ -463,8 +475,9 @@ fancy-pants diagnose-drag       # why a gesture lit up nothing: one line per pre
 ```
 
 `test_drag.py` scenarios: `math`, `placement`, `keyboard`, `drag`, `swap`,
-`recycled`, `stack`, `cycle`, `span`, `junction`, `status`. `math`, `placement`, `stack`, `cycle` and
-`status` never touch the pointer and only move windows they create. `drag`, `swap`
+`recycled`, `stack`, `cycle`, `span`, `junction`, `status`, `workarea`. `math`,
+`placement`, `stack`, `cycle`, `junction`, `status` and `workarea` never touch the
+pointer and only move windows they create. `drag`, `swap`
 and `span` drive a real drag with the XTEST extension, so they **take over your
 mouse** for a couple of seconds; `keyboard` moves whatever window is focused.
 `swap_drag` — the same exchange driven through a real gesture rather than asked for

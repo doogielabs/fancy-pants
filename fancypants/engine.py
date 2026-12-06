@@ -817,6 +817,13 @@ class Engine:
                     self.xw.move_resize(info.xid, target)
                 finally:
                     self._placing = False
+                place = self.placements.get(info.xid)
+                if place is not None and place.rect == z:
+                    # Keep the memory truthful: the record says where we put
+                    # this window, and we just put it somewhere else. Gated on
+                    # the record still matching the old zone, so a window whose
+                    # history has since moved on keeps whatever it has.
+                    place.rect = target
                 log.info(
                     "work area on %s changed: reflowed %s %s -> %s",
                     new.name, info.key[:48], vis.as_tuple(), target.as_tuple(),

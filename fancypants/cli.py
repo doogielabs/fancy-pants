@@ -809,6 +809,13 @@ def _stop(_args) -> int:
     return 1
 
 
+def _display_path(p: "Path | str") -> str:
+    """Home-relative, so status output is safe to screenshot or paste anywhere."""
+    s = str(p)
+    home = str(Path.home())
+    return "~" + s[len(home):] if s.startswith(home + os.sep) else s
+
+
 def _copy_report() -> list[str]:
     """Which copy of the app is running, and whether a second one shadows it.
 
@@ -824,12 +831,12 @@ def _copy_report() -> list[str]:
     here = Path(__file__).resolve().parent
     packaged = Path("/usr/lib/python3/dist-packages/fancypants").resolve()
     running_packaged = here == packaged
-    lines = [f"this copy     {'packaged (/usr/lib/python3/dist-packages)' if running_packaged else f'checkout ({here.parent})'}"]
+    lines = [f"this copy     {'packaged (/usr/lib/python3/dist-packages)' if running_packaged else f'checkout ({_display_path(here.parent)})'}"]
 
     shim = Path.home() / ".local" / "bin" / APP_ID
     system = Path("/usr/bin") / APP_ID
     if running_packaged and shim.exists():
-        lines.append(f"              note: {shim} exists and comes first on PATH, so a")
+        lines.append(f"              note: {_display_path(shim)} exists and comes first on PATH, so a")
         lines.append("              shell, the menu and autostart may still run that")
         lines.append("              checkout. Remove it with `python3 -m fancypants "
                      "install --remove`")
@@ -839,7 +846,7 @@ def _copy_report() -> list[str]:
         if found and Path(found).resolve() != system.resolve():
             lines.append(f"              note: the .deb is installed at {system}, but "
                          f"`{APP_ID}`")
-            lines.append(f"              resolves to {found}. Delete that shim to use "
+            lines.append(f"              resolves to {_display_path(found)}. Delete that shim to use "
                          "the packaged copy.")
     return lines
 

@@ -95,6 +95,18 @@ def status_path() -> Path:
     return state_dir() / "status.json"
 
 
+def log_path() -> Path:
+    """Where the daemon writes its log when nothing is reading stderr.
+
+    Autostart and service managers give a daemon no terminal, and where plain
+    stderr goes then is up to the session: Cinnamon catches it in
+    ``.xsession-errors`` (private mode, truncated at every login), another might
+    discard it entirely. The one time a log matters most - "why did snapping do
+    nothing at login?" - is exactly when there is no terminal.
+    """
+    return state_dir() / "daemon.log"
+
+
 def lock_path() -> Path:
     """The daemon's single-instance lock (see ``App.acquire_lock``)."""
     return state_dir() / "daemon.lock"

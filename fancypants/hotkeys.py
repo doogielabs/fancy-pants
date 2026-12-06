@@ -243,6 +243,13 @@ class Hotkeys:
         """Feed an X event; returns True when it triggered a binding."""
         if ev.type != X.KeyPress:
             return False
+        if not self.cfg.settings.enable_hotkeys:
+            # Defence in depth: reload_config() uninstalls the grabs when the
+            # setting goes false, but a root key selection still *sees* presses
+            # while no one holds a grab. Acting on them - or counting them into
+            # the "did my press arrive" diagnostics - would make "off" a lie in
+            # both directions at once.
+            return False
         self.pressed += 1
         entry = self.by_keycode.get(int(ev.detail))
         if entry is None:

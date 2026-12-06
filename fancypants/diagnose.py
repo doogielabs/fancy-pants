@@ -4,7 +4,7 @@ Run it beside the daemon - it paints nothing, moves no window and takes no lock,
 the desktop behaves exactly as it normally does while this prints:
 
     fancy-pants run &            # already started at login
-    ./tools/diagnose_drag.py
+    fancy-pants diagnose-drag
 
 Then drag a window by its title bar with the trigger held (Shift by default) and let
 go. Every press that travelled, lasted a quarter second, or engaged the detector gets

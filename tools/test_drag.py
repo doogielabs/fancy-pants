@@ -1318,6 +1318,21 @@ def test_workarea(h: Harness, r: Results) -> None:
                 f"got={hung and hung.as_tuple()} stale={old_zones[idx].as_tuple()}"
                 f" true={new_zones[idx].as_tuple()}")
 
+        # In a real login race Muffin does not know the strut yet, the drop
+        # succeeds, and a placement record exists for the reflow to update.
+        # Here it clamps instead, and the engine correctly records nothing for
+        # a refused snap - so seed the record the race would have left behind.
+        # An existing record is either what our own snap wrote (keep it) or a
+        # ghost inherited from a recycled xid of an earlier scenario (replace
+        # it): the correct state for this test is a record pointing at the old
+        # zone rect, whichever way it got there.
+        place = h.engine.placements.get(xid)
+        if place is None or place.rect != old_zones[idx]:
+            info = h.xw.info(xid)
+            h.engine.placements[xid] = Placement(
+                xid=xid, monitor_key=stale.key, zones=(idx,),
+                rect=old_zones[idx], frame=info.frame if info else 0)
+
         # A hand-placed window must survive the reflow untouched.
         side = Rect(real.work.x + 137, real.work.y + 91, 517, 331)
         zone_like = any(
@@ -1339,6 +1354,13 @@ def test_workarea(h: Harness, r: Results) -> None:
         r.check("window reflowed into its zone as the work area really is",
                 h.matches(after, new_zones[idx]),
                 f"got={after and after.as_tuple()} want={new_zones[idx].as_tuple()}")
+        # The record says where we put the window; if it still points at the old
+        # zone rect, swap and undo stop recognising this placement (where_we_left_it
+        # would judge the moved window against a rect nobody is in any more).
+        place = h.engine.placements.get(xid)
+        r.check("placement record follows the reflow",
+                place is not None and place.rect == new_zones[idx],
+                f"record={place and place.rect.as_tuple()}")
         if by is not None:
             r.check("hand-placed window untouched",
                     h.matches(h.rect_of(by), by_before),

@@ -17,9 +17,11 @@ import os
 import signal
 import subprocess
 import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from ._gi import GLib, Gtk
-from .config import Config, config_path, lock_path, write_status
+from .config import Config, config_path, lock_path, log_path, write_status
 from .defaults import seed
 from .display import list_monitors
 from .engine import Engine
@@ -28,6 +30,60 @@ from .overlay import OverlaySet
 from .xwin import XWin
 
 log = logging.getLogger(__name__)
+
+#: One megabyte of log, three generations kept. The daemon writes a line or two
+#: per snap and per display change; an idle one writes nothing at all, so this
+#: only ever turns over on a machine where something is happening constantly -
+#: which is also the machine most likely to want the older generations.
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUPS = 3
+
+
+def _file_handler(path: "Path | str | None" = None) -> logging.Handler | None:
+    """A rotating file handler for daemons that have no terminal to write to.
+
+    ``logging.basicConfig`` wires stderr and nothing else. Under autostart or a
+    service manager stderr goes wherever the session decides - Cinnamon catches
+    it in ``.xsession-errors`` (private mode, truncated at every login), another
+    might discard it - and the one time a log matters most, "why did snapping do
+    nothing at login?", is exactly when no terminal exists. So: no tty attached,
+    write to ``state_dir()/daemon.log`` instead. With a terminal the human is
+    right there; adding a file would only duplicate what they can already see.
+
+    Returns None when a tty is attached, when the state directory is not
+    writable, or when this process already has a handler on that exact file -
+    a daemon that cannot log still beats no daemon, and two handlers on one path
+    would double every line.
+    """
+    if sys.stderr.isatty():
+        return None
+    path = Path(path) if path else log_path()
+    resolved = os.path.abspath(str(path))
+    root = logging.getLogger()
+    if any(isinstance(h, RotatingFileHandler)
+           and h.baseFilename == resolved for h in root.handlers):
+        return None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=LOG_MAX_BYTES,
+                                      backupCount=LOG_BACKUPS, encoding="utf-8")
+    except OSError:
+        return None
+    # If stderr was already redirected onto this exact file - the manual
+    # `fancy-pants run >> daemon.log` habit - attaching a second handler would
+    # double every line. Same device and inode means same file; when we cannot
+    # tell (stderr closed, or not a file at all) the handler stays.
+    try:
+        err = os.fstat(sys.stderr.fileno())
+        out = os.fstat(handler.stream.fileno())
+        if (err.st_dev, err.st_ino) == (out.st_dev, out.st_ino):
+            handler.close()
+            return None
+    except (OSError, ValueError, AttributeError):
+        pass
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S"))
+    return handler
 
 
 class App:
@@ -40,6 +96,13 @@ class App:
             format="%(asctime)s %(levelname)-7s %(message)s",
             datefmt="%H:%M:%S",
         )
+        handler = _file_handler()
+        if handler is not None:
+            logging.getLogger().addHandler(handler)
+        # Kept so the maintenance tick watches - and reload reads - the file
+        # this App was actually built from. Both used to fall back to the
+        # default path, which for anything but a real run is the wrong file.
+        self._cfg_path = Path(cfg_path) if cfg_path else None
         self.cfg = Config.load(cfg_path)
         self.xw = XWin()
         self.monitors = list_monitors()
@@ -65,7 +128,7 @@ class App:
     # ------------------------------------------------------------------ helpers
     def _config_mtime(self) -> float:
         try:
-            return config_path().stat().st_mtime
+            return (self._cfg_path or config_path()).stat().st_mtime
         except OSError:
             return 0.0
 
@@ -243,7 +306,7 @@ class App:
     def reload_config(self) -> None:
         """Pick up edits to config.json without a restart."""
         try:
-            fresh = Config.load()
+            fresh = Config.load(self._cfg_path)
         except SystemExit as exc:
             log.error("config reload failed: %s", exc)
             return
@@ -259,8 +322,15 @@ class App:
         )
         if self.cfg.settings.enable_hotkeys:
             self.hotkeys.install()
+        else:
+            # The grabs are root-window grabs: leaving them installed while the
+            # setting says off means the keys keep snapping windows *and* keep
+            # being unavailable to every other app, until the next restart -
+            # while status.json reports the feature as disabled. install() is
+            # safe to call repeatedly; uninstall() on nothing is a no-op.
+            self.hotkeys.uninstall()
         self.publish_status()
-        log.info("reloaded %s", config_path())
+        log.info("reloaded %s", self._cfg_path or config_path())
 
     # -------------------------------------------------------------------- actions
     def on_action(self, action: str) -> None:
@@ -285,12 +355,19 @@ class App:
             self.launch_editor()
 
     def launch_editor(self) -> None:
+        env = dict(os.environ)
+        root = _repo_root()
+        existing = env.get("PYTHONPATH") or ""
+        # Prepend, never replace: the daemon may have been started with a
+        # PYTHONPATH of its own, and clobbering it would send the editor off
+        # to some other copy of the package than the one that is running.
+        env["PYTHONPATH"] = f"{root}{os.pathsep}{existing}" if existing else root
         try:
             subprocess.Popen(
                 [sys.executable, "-m", "fancypants", "editor"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={**os.environ, "PYTHONPATH": _repo_root()},
+                env=env,
             )
         except OSError as exc:
             log.error("could not start editor: %s", exc)
