@@ -358,26 +358,35 @@ class Engine:
         Called only when the caller has already decided a swap is wanted (see
         ``snap_zones``); this merely works out where each half goes.
 
-        The occupant is sent to where the dragged window *was*: the position at
-        the start of the gesture when there was one, else the last place we put
-        it, else where it currently sits. Not to wherever the hand happened to
-        release - that made the same swap land in a different spot every time,
-        because the release point is the least stable number in the transaction.
-        A gesture's origin is measured once, at button-down, before anything has
-        moved.
+        The occupant is sent to where the dragged window *was* - and "was" means
+        the tile, not the pixels. When the gesture started inside the zone this
+        window's record describes, the occupant takes that zone's whole rect:
+        a hand grabs from wherever it grabs, and exchanging ragged grab
+        rectangles made every swap land on an offset position - measured in a
+        field session where trailing configures and rapid re-grabs fed offsets
+        from one swap into the next, and windows accumulated inside tiles
+        without ever filling them. The origin is still the answer when there is
+        no record to trust: grabbed far from the tile (hand-placed), or no
+        record at all - then the occupant takes the exact rectangle the window
+        was held in, which is the honest "where it was".
         """
         other = self.window_in_zones(monitor, indices, exclude=xid)
         if other is None:
             return
         info = self.xw.info(xid)
-        dest = origin
-        if dest is None:
-            mine = self._placement_of(xid, info)
-            if mine and not mine.where_we_left_it(info.visible):
-                # Same recycled-id trap as in snap_zones: this record is where
-                # some other window was, so it must not become the destination.
-                mine = None
-            dest = mine.rect if mine else (info.visible if info else None)
+        place = self._placement_of(xid, info)
+        dest: Rect | None = None
+        if origin is not None:
+            if place and place.where_we_left_it(origin):
+                dest = place.rect          # exchange tiles, not pixels
+            else:
+                dest = origin              # the honest grab rectangle
+        elif place and info is not None and place.where_we_left_it(info.visible):
+            # No gesture (a keyboard snap under swap_on_drop="always"): the
+            # record, while the window still sits where it was left.
+            dest = place.rect
+        if dest is None and info is not None:
+            dest = info.visible
         if dest is None:
             return
         if all(abs(getattr(dest, a) - getattr(target, a)) <= _STACK_TOL

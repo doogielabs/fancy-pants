@@ -563,6 +563,30 @@ def test_swap(h: Harness, r: Results) -> None:
             h.matches(ra3, zones[1]),
             f"A got={ra3 and ra3.as_tuple()} want={zones[1].as_tuple()}")
 
+    # --- tiles exchange, not pixels. B is grabbed from inside its own tile but
+    # not exactly on it - how a hand actually grabs - and dropped onto A's zone.
+    # The occupant must take the WHOLE tile, not the ragged grab rectangle:
+    # origin-only made every swap land on wherever the window happened to be
+    # held, and a field session showed those offsets feeding back into the next
+    # swap until windows accumulated inside tiles without filling them.
+    h.engine.snap_zones(a, mon, (0,))
+    h.settle(0.35)
+    near = Rect(zones[1].x + 30, zones[1].y + 25,
+                zones[1].w - 60, zones[1].h - 50)
+    h.xw.move_resize(b, near)
+    h.settle(0.3)
+    h.engine.snap_zones(b, mon, (0,), swap=True, origin=near)
+    h.settle(0.45)
+    ra4 = h.rect_of(a)
+    r.check("the occupant takes the whole tile, not the grab rectangle",
+            h.matches(ra4, zones[1]),
+            f"A got={ra4 and ra4.as_tuple()} want={zones[1].as_tuple()}"
+            f" (grab was {near.as_tuple()})")
+    rb4 = h.rect_of(b)
+    r.check("and the dragged window fills its new zone",
+            h.matches(rb4, zones[0]),
+            f"B got={rb4 and rb4.as_tuple()} want={zones[0].as_tuple()}")
+
     # The exchanged window keeps its own history: undoing B must return it to where
     # B was before any of this, not to wherever A's record says.
     h.destroy_windows()
