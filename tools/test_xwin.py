@@ -192,6 +192,26 @@ def main() -> int:
     r.check("forgetting a frame drops every client that pointed at it",
             CLIENT not in stub2._frame_cache, str(stub2._frame_cache))
 
+    print("\nthe hit-test only answers with windows the user can see")
+    # Minimized windows stay mapped and in Muffin's stacking list at their last
+    # rectangle. Two invisible Firefox helpers (_NET_WM_STATE_HIDDEN, ~2000x1400)
+    # answered topmost_at for every point inside their footprint, so no dragged
+    # window ever matched the hit-test and tiles stayed dark across half a
+    # monitor - while is_viewable() cheerfully reported them as fine.
+    seen = WindowInfo(xid=CLIENT, frame=FRAME, rect=Rect(100, 100, 400, 300),
+                      extents=(0, 0, 0, 0), wclass=("xterm", "XTerm"),
+                      title="terminal", minimized=False)
+    ghost = WindowInfo(xid=0x300, frame=0x301, rect=Rect(50, 50, 900, 800),
+                       extents=(0, 0, 0, 0), wclass=("navigator", "Firefox"),
+                       title="", minimized=True)
+    stub = Stub({})              # an explicit list never touches the connection
+    hit = stub.topmost_at(200, 200, windows=[seen, ghost])
+    r.check("a minimized window stacked above the point does not answer",
+            hit is seen, f"got {hit.title if hit else None}")
+    hit = stub.topmost_at(700, 700, windows=[seen, ghost])
+    r.check("and where only the ghost reaches, the answer is still nothing",
+            hit is None, f"got {hit.title if hit else None}")
+
     total = r.ok + len(r.bad)
     print(f"\n{r.ok}/{total} passed")
     if r.bad:

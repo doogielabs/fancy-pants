@@ -125,6 +125,7 @@ class XWin:
             "_NET_WM_STATE_MAXIMIZED_VERT",
             "_NET_WM_STATE_MAXIMIZED_HORZ",
             "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_HIDDEN",
             "_NET_WM_STATE_ABOVE",
             "UTF8_STRING",
             "WM_PROTOCOLS",
@@ -480,7 +481,12 @@ class XWin:
         if rect is None or rect.w < 20 or rect.h < 20:
             return None
         states = set(self._cardinals(w, "_NET_WM_STATE"))
-        minimized = not self.is_viewable(xid)
+        # "Hidden" is the WM's own iconified flag. Do not judge minimization by
+        # map_state instead: Muffin leaves minimized windows mapped (Firefox
+        # keeps invisible helper windows that way too), so they stay viewable,
+        # stay in _NET_CLIENT_LIST_STACKING, and would otherwise pose as the
+        # topmost window at any point inside their rectangle.
+        minimized = self.a["_NET_WM_STATE_HIDDEN"] in states
         return WindowInfo(
             xid=xid,
             frame=self.frame_of(xid) or xid,
@@ -523,8 +529,16 @@ class XWin:
 
         During a titlebar drag the pointer sits above the client area, so the
         frame rect (not ``rect``) is the right thing to test.
+
+        Minimized windows are skipped. They remain in the stacking list with
+        their last rectangle, and invisible - answering this hit-test with one
+        attributes a ghost to the pointer, which starved every drag whose
+        pointer crossed a minimized window's old footprint (the Firefox case:
+        two hidden 2000x1400 helpers blocked tiles across half a monitor).
         """
         for inf in reversed(windows or self.managed()):
+            if inf.minimized:
+                continue
             if inf.frame_rect.contains(x, y, slop):
                 return inf
         return None

@@ -72,7 +72,11 @@ class StubXWin:
         return self.pointer_state
 
     def topmost_at(self, x, y, windows=None, slop=0):
-        for inf in reversed(self.stack):
+        for inf in reversed(windows or self.stack):
+            # Mirror the real class: minimized windows are invisible and must
+            # not pose as the window under the pointer.
+            if inf.minimized:
+                continue
             if self.pos.get(inf.frame, inf.frame_rect).contains(x, y, slop):
                 return inf
         return None
@@ -252,6 +256,22 @@ def main() -> int:
     rig.hold(300, 200)
     r.check("a restack (same geometry) is not a move", rig.w.drag is None,
             f"claimed {rig.w.drag.info.title if rig.w.drag else None}")
+
+    # --- a minimized window parked above the drag must not block it -------
+    # Firefox keeps invisible helpers of ~2000x1400 mapped and on top of the
+    # stacking list; a hit-test that answered for one of them starved every
+    # gesture whose pointer crossed that old footprint.
+    rig = Rig()
+    rig.appear(a)
+    ghost = window(0xC0, 0xD0, Rect(0, 0, 2000, 1200), "")
+    ghost.minimized = True
+    rig.appear(ghost)            # stacked above the browser, but invisible
+    rig.idle()
+    rig.move(a, 120, 110)
+    rig.hold(300, 200)
+    r.check("a minimized window stacked on top does not steal the gesture",
+            rig.w.drag is not None and rig.w.drag.xid == a.xid,
+            f"drag={rig.w.drag.info.title if rig.w.drag else None}")
 
     # --- tearing a tab out: the window appears mid-press -------------------
     rig = Rig()
